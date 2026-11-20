@@ -11,7 +11,6 @@ import (
 	"github.com/gogf/gf/v2/frame/g"
 	"hotgo/internal/library/contexts"
 	"hotgo/internal/model/input/payin"
-	"hotgo/utility/simple"
 	"sync"
 )
 
@@ -41,15 +40,16 @@ func RegisterNotifyCallMap(calls map[string]NotifyCallFunc) {
 	}
 }
 
-// NotifyCall 执行订单分组的异步回调
-func NotifyCall(ctx context.Context, in *payin.NotifyCallFuncInp) {
+// NotifyCall 执行订单分组的业务回调
+// 同步执行并返回错误，调用方可根据错误决定是否允许支付平台重试
+func NotifyCall(ctx context.Context, in *payin.NotifyCallFuncInp) (err error) {
 	f, ok := notifyCall[in.Pay.OrderGroup]
-	if ok {
-		ctx = contexts.Detach(ctx)
-		simple.SafeGo(ctx, func(ctx context.Context) {
-			if err := f(ctx, in); err != nil {
-				g.Log().Warningf(ctx, "payment.NotifyCall in:%+v exec err:%+v", gjson.New(in.Pay).String(), err)
-			}
-		})
+	if !ok {
+		return
 	}
+	ctx = contexts.Detach(ctx)
+	if err = f(ctx, in); err != nil {
+		g.Log().Warningf(ctx, "payment.NotifyCall in:%+v exec err:%+v", gjson.New(in.Pay).String(), err)
+	}
+	return
 }

@@ -19,6 +19,7 @@ import (
 	"hotgo/internal/library/hgorm"
 	"hotgo/internal/library/hgorm/handler"
 	"hotgo/internal/model/entity"
+	"hotgo/utility/validate"
 )
 
 type sSysTreeTable struct{}
@@ -38,6 +39,10 @@ func (s *sSysTreeTable) Model(ctx context.Context, option ...*handler.Option) *g
 
 // List 获取列表
 func (s *sSysTreeTable) List(ctx context.Context, in *sysin.TreeTableListInp) (list []*sysin.TreeTableListModel, totalCount int, err error) {
+	if err = validate.PreFilter(ctx, in); err != nil {
+		return
+	}
+
 	mod := s.Model(ctx)
 	cols := dao.AddonHgexampleTable.Columns()
 
@@ -61,7 +66,7 @@ func (s *sSysTreeTable) List(ctx context.Context, in *sysin.TreeTableListInp) (l
 		mod = mod.Where(cols.Pid, in.Pid)
 	}
 
-	if len(in.Price) > 0 {
+	if len(in.Price) == 2 {
 		if in.Price[0] > 0 && in.Price[1] > 0 {
 			mod = mod.WhereBetween(cols.Price, in.Price[0], in.Price[1])
 		} else if in.Price[0] > 0 && in.Price[1] == 0 {
@@ -80,11 +85,11 @@ func (s *sSysTreeTable) List(ctx context.Context, in *sysin.TreeTableListInp) (l
 	}
 
 	if !in.Flag.IsNil() {
-		mod = mod.Where(fmt.Sprintf(`JSON_CONTAINS(%s,'%v')`, cols.Flag, in.Flag))
+		mod = mod.Where(fmt.Sprintf(`JSON_CONTAINS(%s,?)`, cols.Flag), in.Flag.String())
 	}
 
 	if !in.Hobby.IsNil() {
-		mod = mod.Where(fmt.Sprintf(`JSON_CONTAINS(%s,'%v')`, cols.Hobby, in.Hobby))
+		mod = mod.Where(fmt.Sprintf(`JSON_CONTAINS(%s,?)`, cols.Hobby), in.Hobby.String())
 	}
 
 	totalCount, err = mod.Clone().Count()
@@ -97,7 +102,7 @@ func (s *sSysTreeTable) List(ctx context.Context, in *sysin.TreeTableListInp) (l
 		return
 	}
 
-	if err = mod.Fields(sysin.TableListModel{}).Page(in.Page, in.PerPage).Handler(handler.Sorter(in)).Scan(&list); err != nil {
+	if err = mod.Fields(sysin.TreeTableListModel{}).Page(in.Page, in.PerPage).Handler(handler.Sorter(in)).Scan(&list); err != nil {
 		err = gerror.Wrap(err, "获取表格列表失败，请稍后重试！")
 		return
 	}
@@ -136,7 +141,7 @@ func (s *sSysTreeTable) Edit(ctx context.Context, in *sysin.TableEditInp) (err e
 
 // Delete 删除
 func (s *sSysTreeTable) Delete(ctx context.Context, in *sysin.TableDeleteInp) (err error) {
-	count, err := dao.AdminMenu.Ctx(ctx).Where("pid", in.Id).Count()
+	count, err := dao.AddonHgexampleTable.Ctx(ctx).Where(dao.AddonHgexampleTable.Columns().Pid, in.Id).Count()
 	if err != nil {
 		err = gerror.Wrap(err, consts.ErrorORM)
 		return err

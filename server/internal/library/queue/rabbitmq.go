@@ -330,13 +330,20 @@ func (r *RabbitMq) consume(ch *amqp.Channel, deliveries <-chan amqp.Delivery, to
 	}()
 
 	for d := range deliveries {
-		_ = receiveDo(MqMsg{
+		if err := receiveDo(MqMsg{
 			RunType:   ReceiveMsg,
 			Topic:     topic,
 			MsgId:     d.MessageId,
 			Timestamp: d.Timestamp,
 			Body:      d.Body,
-		})
+		}); err != nil {
+			Logger().Warningf(ctx, "rabbitmq receiveDo err, topic:%v, msgId:%v, err:%+v", topic, d.MessageId, err)
+			// 处理失败时拒绝确认并重新入队，保证至少消费一次
+			if nerr := d.Nack(false, true); nerr != nil {
+				Logger().Warningf(ctx, "rabbitmq nack err, topic:%v, msgId:%v, err:%+v", topic, d.MessageId, nerr)
+			}
+			continue
+		}
 
 		if err := d.Ack(false); err != nil {
 			Logger().Warningf(ctx, "rabbitmq ack err, topic:%v, msgId:%v, err:%+v", topic, d.MessageId, err)

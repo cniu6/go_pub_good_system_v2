@@ -128,7 +128,7 @@
       <div class="agree-title">《{{ agreeTitle }}》</div>
     </n-space>
 
-    <div v-html="modalContent"></div>
+    <div v-html="sanitizeHtml(modalContent)"></div>
 
     <n-divider />
     <n-space justify="center">
@@ -154,6 +154,7 @@
   import { register, SendSms } from '@/api/system/user';
   import { useUserStore } from '@/store/modules/user';
   import { adaModalWidth } from '@/utils/hotgo';
+  import { sanitizeHtml } from '@/utils/sanitizeHtml';
 
   interface FormState {
     username: string;

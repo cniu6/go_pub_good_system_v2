@@ -25,6 +25,7 @@ import (
 	"github.com/gogf/gf/v2/errors/gerror"
 	"github.com/gogf/gf/v2/frame/g"
 	"github.com/gogf/gf/v2/os/gtime"
+	"strings"
 )
 
 type sAdminNotice struct{}
@@ -170,11 +171,11 @@ func (s *sAdminNotice) ApiList(ctx context.Context, in *adminin.NoticeListInp) (
 	mod := s.Model(ctx)
 
 	if in.Title != "" {
-		mod = mod.WhereLike("title", "%"+in.Title+"%")
+		mod = mod.WhereLike("title", likeKeyword(in.Title))
 	}
 
 	if in.Content != "" {
-		mod = mod.WhereLike("content", "%"+in.Content+"%")
+		mod = mod.WhereLike("content", likeKeyword(in.Content))
 	}
 
 	if in.Type > 0 {
@@ -214,11 +215,11 @@ func (s *sAdminNotice) List(ctx context.Context, in *adminin.NoticeListInp) (lis
 	mod := s.Model(ctx)
 
 	if in.Title != "" {
-		mod = mod.WhereLike("title", "%"+in.Title+"%")
+		mod = mod.WhereLike("title", likeKeyword(in.Title))
 	}
 
 	if in.Content != "" {
-		mod = mod.WhereLike("content", "%"+in.Content+"%")
+		mod = mod.WhereLike("content", likeKeyword(in.Content))
 	}
 
 	if in.Type > 0 {
@@ -545,4 +546,11 @@ func (s *sAdminNotice) MessageList(ctx context.Context, in *adminin.NoticeMessag
 		}
 	}
 	return
+}
+
+// likeKeyword 转义 LIKE 查询中的通配符，防止用户输入 %、_ 被当作通配符
+var likeEscaper = strings.NewReplacer(`\`, `\\`, `%`, `\%`, `_`, `\_`)
+
+func likeKeyword(s string) string {
+	return "%" + likeEscaper.Replace(s) + "%"
 }

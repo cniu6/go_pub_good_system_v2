@@ -94,6 +94,7 @@ func (l *Lock) TryLock(ctx context.Context) error {
 		return ErrLockFailed
 	}
 
+	l.wg.Add(1)
 	go l.startWatchDog()
 	return nil
 }
@@ -103,6 +104,9 @@ func (l *Lock) Unlock(ctx context.Context) error {
 	var args []interface{}
 	args = append(args, l.randomValue)
 	eval, err := g.Redis().GroupScript().Eval(ctx, unlockScript, 1, []string{l.resource}, args)
+	if err != nil {
+		return err
+	}
 
 	if eval.Int() == 2 {
 		return ErrNotCaller
@@ -135,12 +139,13 @@ func (l *Lock) LockFunc(ctx context.Context, f func()) error {
 func (l *Lock) TryLockFunc(ctx context.Context, f func()) error {
 	err := l.TryLock(ctx)
 	if err != nil {
-		defer func() {
-			_ = l.Unlock(ctx)
-		}()
-		f()
+		return err
 	}
-	return err
+	defer func() {
+		_ = l.Unlock(ctx)
+	}()
+	f()
+	return nil
 }
 
 // startWatchDog 看门狗
@@ -149,8 +154,7 @@ func (l *Lock) startWatchDog() {
 	ticker := time.NewTicker(resetTTLInterval)
 	defer ticker.Stop()
 
-	l.wg.Add(1)
-	defer l.wg.Wait()
+	defer l.wg.Done()
 
 	conn := g.Redis()
 	for {
@@ -168,7 +172,6 @@ func (l *Lock) startWatchDog() {
 			}
 		case <-l.watchDog:
 			// 已经解锁
-			l.wg.Done()
 			return
 		}
 	}

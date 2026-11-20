@@ -12,6 +12,7 @@ import (
 	"fmt"
 	v1 "hotgo/api/api/pay/v1"
 	"hotgo/internal/consts"
+	"hotgo/internal/dao"
 	"hotgo/internal/library/contexts"
 	"hotgo/internal/library/location"
 	"hotgo/internal/library/payment"
@@ -100,6 +101,8 @@ func (s *sPay) Create(ctx context.Context, in payin.PayCreateInp) (res *payin.Pa
 	// 创建第三方平台支付订单
 	order, err := payment.New(in.PayType).CreateOrder(ctx, payin.CreateOrderInp{Pay: data})
 	if err != nil {
+		// 三方下单失败，删除支付日志，避免残留无效记录
+		_, _ = s.Model(ctx).Where(dao.PayLog.Columns().OutTradeNo, data.OutTradeNo).Delete()
 		return
 	}
 

@@ -22,7 +22,7 @@
           </template>
           <template #description>
             <div v-if="item.content" class="description-box">
-              <span v-html="item.content" class="description-html"> </span>
+              <span v-html="sanitizeHtml(item.content)" class="description-html"> </span>
             </div>
 
             <p>{{ item.createdAt }}</p>
@@ -34,6 +34,7 @@
 </template>
 <script lang="ts" setup>
   import { MessageRow, getIcon } from '@/enums/systemMessageEnum';
+  import { sanitizeHtml } from '@/utils/sanitizeHtml';
   interface Props {
     list?: MessageRow[];
   }

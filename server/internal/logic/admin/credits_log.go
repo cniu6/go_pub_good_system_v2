@@ -76,14 +76,31 @@ func (s *sAdminCreditsLog) SaveBalance(ctx context.Context, in *adminin.CreditsL
 		}
 	} else {
 		num := in.Num * -1
-		if mb.Balance < num {
+		// 条件扣减，防止并发下余额被透支
+		result, derr := daoMember.WhereGTE(dao.AdminMember.Columns().Balance, num).
+			Decrement(dao.AdminMember.Columns().Balance, num)
+		if derr != nil {
+			err = gerror.Wrap(derr, consts.ErrorORM)
+			return
+		}
+		ret, derr := result.RowsAffected()
+		if derr != nil {
+			err = gerror.Wrap(derr, consts.ErrorORM)
+			return
+		}
+		if ret == 0 {
 			err = gerror.Newf("余额不足，当前余额为：%v，需要扣除的余额为：%v", mb.Balance, num)
 			return
 		}
-		if _, err = daoMember.Decrement(dao.AdminMember.Columns().Balance, num); err != nil {
-			err = gerror.Wrap(err, consts.ErrorORM)
-			return
-		}
+	}
+
+	// 重新读取最新余额，保证变动流水与实际一致
+	if err = dao.AdminMember.Ctx(ctx).
+		Fields(dao.AdminMember.Columns().Balance).
+		Where(dao.AdminMember.Columns().Id, in.MemberId).
+		Scan(&mb); err != nil {
+		err = gerror.Wrap(err, consts.ErrorORM)
+		return
 	}
 
 	data.MemberId = in.MemberId
@@ -91,9 +108,9 @@ func (s *sAdminCreditsLog) SaveBalance(ctx context.Context, in *adminin.CreditsL
 	data.AddonsName = in.AddonsName
 	data.CreditType = consts.CreditTypeBalance
 	data.CreditGroup = in.CreditGroup
-	data.BeforeNum = mb.Balance
+	data.BeforeNum = mb.Balance - in.Num
 	data.Num = in.Num
-	data.AfterNum = mb.Balance + in.Num
+	data.AfterNum = mb.Balance
 	data.Remark = in.Remark
 	data.Ip = in.Ip
 	data.MapId = in.MapId
@@ -135,14 +152,31 @@ func (s *sAdminCreditsLog) SaveIntegral(ctx context.Context, in *adminin.Credits
 		}
 	} else {
 		num := in.Num * -1
-		if mb.Integral < num {
+		// 条件扣减，防止并发下积分被透支
+		result, derr := daoMember.WhereGTE(dao.AdminMember.Columns().Integral, num).
+			Decrement(dao.AdminMember.Columns().Integral, num)
+		if derr != nil {
+			err = gerror.Wrap(derr, consts.ErrorORM)
+			return
+		}
+		ret, derr := result.RowsAffected()
+		if derr != nil {
+			err = gerror.Wrap(derr, consts.ErrorORM)
+			return
+		}
+		if ret == 0 {
 			err = gerror.Newf("积分不足，当前积分为：%v，需要扣除的积分为：%v", mb.Integral, num)
 			return
 		}
-		if _, err = daoMember.Decrement(dao.AdminMember.Columns().Integral, num); err != nil {
-			err = gerror.Wrap(err, consts.ErrorORM)
-			return
-		}
+	}
+
+	// 重新读取最新积分，保证变动流水与实际一致
+	if err = dao.AdminMember.Ctx(ctx).
+		Fields(dao.AdminMember.Columns().Integral).
+		Where(dao.AdminMember.Columns().Id, in.MemberId).
+		Scan(&mb); err != nil {
+		err = gerror.Wrap(err, consts.ErrorORM)
+		return
 	}
 
 	data.MemberId = in.MemberId
@@ -150,9 +184,9 @@ func (s *sAdminCreditsLog) SaveIntegral(ctx context.Context, in *adminin.Credits
 	data.AddonsName = in.AddonsName
 	data.CreditType = consts.CreditTypeIntegral
 	data.CreditGroup = in.CreditGroup
-	data.BeforeNum = mb.Integral
+	data.BeforeNum = mb.Integral - in.Num
 	data.Num = in.Num
-	data.AfterNum = mb.Integral + in.Num
+	data.AfterNum = mb.Integral
 	data.Remark = in.Remark
 	data.Ip = in.Ip
 	data.MapId = in.MapId

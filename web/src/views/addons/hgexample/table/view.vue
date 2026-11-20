@@ -38,7 +38,9 @@
 
     <n-card :bordered="false" class="proCard mt-4" size="small" :segmented="{ content: true }">
       <n-descriptions label-placement="top" title="内容" class="py-2" :column="1">
-        <n-descriptions-item><span v-html="formValue.content"></span></n-descriptions-item>
+        <n-descriptions-item
+          ><span v-html="sanitizeHtml(formValue.content)"></span
+        ></n-descriptions-item>
       </n-descriptions>
     </n-card>
 
@@ -113,6 +115,7 @@
   import { newState } from './model';
   import { getFileExt } from '@/utils/urlUtils';
   import { useDictStore } from '@/store/modules/dict';
+  import { sanitizeHtml } from '@/utils/sanitizeHtml';
 
   const dict = useDictStore();
   const message = useMessage();

@@ -6,6 +6,7 @@
 package sysin
 
 import (
+	"context"
 	"github.com/gogf/gf/v2/encoding/gjson"
 	"github.com/gogf/gf/v2/os/gtime"
 	"hotgo/internal/model/entity"
@@ -44,4 +45,14 @@ type TableTree struct {
 	Label    string       `json:"label"     dc:"标签"`
 	Value    int64        `json:"value"     dc:"键值"`
 	Children []*TableTree `json:"children"`
+}
+
+func (in *TreeTableListInp) Filter(ctx context.Context) (err error) {
+	if !in.Flag.IsNil() {
+		in.Flag = gjson.New(in.Flag.Var().Ints())
+	}
+	if !in.Hobby.IsNil() {
+		in.Hobby = gjson.New(in.Hobby.Var().Ints())
+	}
+	return
 }

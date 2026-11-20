@@ -65,6 +65,36 @@ func (s *sAdminOrder) AcceptRefund(ctx context.Context, in *adminin.OrderAcceptR
 		return
 	}
 
+	// 同意退款：先校验余额并发起三方退款，避免在本地事务中执行外部请求
+	if in.Status == consts.OrderStatusReturned {
+		var member *entity.AdminMember
+		if err = dao.AdminMember.Ctx(ctx).
+			Fields(dao.AdminMember.Columns().Balance).
+			Where(dao.AdminMember.Columns().Id, view.MemberId).
+			Scan(&member); err != nil {
+			err = gerror.Wrap(err, consts.ErrorORM)
+			return
+		}
+		if member == nil {
+			err = gerror.New("用户不存在")
+			return
+		}
+		if member.Balance < view.Money {
+			err = gerror.New("用户余额不足，无法完成退款扣减")
+			return
+		}
+
+		// 三方退款成功后本地事务若失败，可通过支付日志的退款记录进行人工核对
+		if _, err = service.PayRefund().Refund(ctx, &payin.PayRefundInp{
+			OrderSn:     view.OrderSn,
+			RefundMoney: view.Money,
+			Reason:      view.RefundReason,
+			Remark:      in.Remark,
+		}); err != nil {
+			return
+		}
+	}
+
 	err = g.DB().Transaction(ctx, func(ctx context.Context, tx gdb.TX) (err error) {
 		// 同意退款
 		if in.Status == consts.OrderStatusReturned {
@@ -77,16 +107,6 @@ func (s *sAdminOrder) AcceptRefund(ctx context.Context, in *adminin.OrderAcceptR
 				Num:         -view.Money,
 				MapId:       view.Id,
 				Remark:      fmt.Sprintf("余额退款:%v", in.Remark),
-			})
-			if err != nil {
-				return err
-			}
-
-			_, err = service.PayRefund().Refund(ctx, &payin.PayRefundInp{
-				OrderSn:     view.OrderSn,
-				RefundMoney: view.Money,
-				Reason:      view.RefundReason,
-				Remark:      in.Remark,
 			})
 			if err != nil {
 				return err
@@ -148,17 +168,31 @@ func (s *sAdminOrder) PayNotify(ctx context.Context, in *payin.NotifyCallFuncInp
 	}
 
 	if models.Status != consts.OrderStatusNotPay {
-		err = gerror.New("订单已被处理，无需重复操作")
-		return
+		// 已处理过的订单视为重复通知，直接返回成功保证幂等
+		g.Log().Warningf(ctx, "订单[%v]已被处理，本次支付通知视为重复处理", in.Pay.OrderSn)
+		return nil
 	}
 
+	var success bool
 	err = g.DB().Transaction(ctx, func(ctx context.Context, tx gdb.TX) (err error) {
-		// 更新订单状态
-		_, err = s.Model(ctx).Where(dao.AdminOrder.Columns().Id, models.Id).Data(g.Map{
-			dao.AdminOrder.Columns().Status: consts.OrderStatusDone,
-		}).Update()
+		// 更新订单状态，条件更新保证并发下只有一个通知能执行入账
+		result, err := s.Model(ctx).
+			Where(dao.AdminOrder.Columns().Id, models.Id).
+			Where(dao.AdminOrder.Columns().Status, consts.OrderStatusNotPay).
+			Data(g.Map{
+				dao.AdminOrder.Columns().Status: consts.OrderStatusDone,
+			}).Update()
 		if err != nil {
-			return
+			return err
+		}
+
+		ret, err := result.RowsAffected()
+		if err != nil {
+			return err
+		}
+		if ret == 0 {
+			g.Log().Warningf(ctx, "订单[%v]已被并发处理，本次支付通知忽略", in.Pay.OrderSn)
+			return nil
 		}
 
 		// 更新余额
@@ -174,10 +208,11 @@ func (s *sAdminOrder) PayNotify(ctx context.Context, in *payin.NotifyCallFuncInp
 		if err != nil {
 			return err
 		}
+		success = true
 		return
 	})
 
-	if err != nil {
+	if err != nil || !success {
 		return
 	}
 
@@ -204,11 +239,9 @@ func (s *sAdminOrder) Create(ctx context.Context, in *adminin.OrderCreateInp) (r
 	case consts.OrderTypeBalance:
 		subject = fmt.Sprintf("余额充值:￥%v", in.Money)
 	case consts.OrderTypeProduct:
-		// 读取商品信息，读取商品最终支付价格
-		// ...
-
-		// in.Money = 999
-		// subject = fmt.Sprintf("购买商品:%v", "测试商品名称")
+		// 商品订单需要服务端读取商品定价，暂未开放，避免使用客户端传入金额
+		err = gerror.New("商品订单暂未开放")
+		return
 
 	default:
 		err = gerror.New("不支持的订单类型")
@@ -216,36 +249,35 @@ func (s *sAdminOrder) Create(ctx context.Context, in *adminin.OrderCreateInp) (r
 	}
 
 	res = new(adminin.OrderCreateModel)
-	err = g.DB().Transaction(ctx, func(ctx context.Context, tx gdb.TX) (err error) {
-		_, err = s.Model(ctx).Data(entity.AdminOrder{
-			MemberId:  contexts.GetUserId(ctx),
-			OrderType: in.OrderType,
-			ProductId: in.ProductId,
-			OrderSn:   orderSn,
-			Money:     in.Money,
-			Remark:    in.Remark,
-			Status:    consts.OrderStatusNotPay,
-		}).OmitEmptyData().Insert()
-		if err != nil {
-			return
-		}
-
-		create, err := service.Pay().Create(ctx, payin.PayCreateInp{
-			Subject:    subject,
-			OrderSn:    orderSn,
-			OrderGroup: consts.OrderGroupAdminOrder,
-			PayType:    in.PayType,
-			TradeType:  in.TradeType,
-			PayAmount:  in.Money,
-			ReturnUrl:  in.ReturnUrl,
-		})
-		if err != nil {
-			return err
-		}
-
-		res.Order = create.Order
+	if _, err = s.Model(ctx).Data(entity.AdminOrder{
+		MemberId:  contexts.GetUserId(ctx),
+		OrderType: in.OrderType,
+		ProductId: in.ProductId,
+		OrderSn:   orderSn,
+		Money:     in.Money,
+		Remark:    in.Remark,
+		Status:    consts.OrderStatusNotPay,
+	}).OmitEmptyData().Insert(); err != nil {
 		return
+	}
+
+	// 发起三方支付，外部请求不放在本地事务中执行
+	create, err := service.Pay().Create(ctx, payin.PayCreateInp{
+		Subject:    subject,
+		OrderSn:    orderSn,
+		OrderGroup: consts.OrderGroupAdminOrder,
+		PayType:    in.PayType,
+		TradeType:  in.TradeType,
+		PayAmount:  in.Money,
+		ReturnUrl:  in.ReturnUrl,
 	})
+	if err != nil {
+		// 支付发起失败，删除已创建的订单，避免残留无效订单
+		_, _ = s.Model(ctx).Where(dao.AdminOrder.Columns().OrderSn, orderSn).Delete()
+		return
+	}
+
+	res.Order = create.Order
 	return
 }
 

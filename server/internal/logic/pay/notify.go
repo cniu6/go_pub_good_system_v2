@@ -48,6 +48,12 @@ func (s *sPay) Notify(ctx context.Context, in *payin.PayNotifyInp) (res *payin.P
 	}
 
 	if models.PayStatus != consts.PayStatusWait {
+		// 已支付成功的记录允许补跑业务回调（回调实现需保证幂等），
+		// 避免首次回调失败后支付平台重试被"已处理"拦截导致已支付未入账
+		if models.PayStatus == consts.PayStatusOk {
+			err = payment.NotifyCall(ctx, &payin.NotifyCallFuncInp{Pay: models})
+			return
+		}
 		err = gerror.Newf("商户订单号[%v]已被处理，请勿重复操作", data.OutTradeNo)
 		return
 	}
@@ -92,7 +98,7 @@ func (s *sPay) Notify(ctx context.Context, in *payin.PayNotifyInp) (res *payin.P
 		return
 	}
 
-	// 回调业务
-	payment.NotifyCall(ctx, &payin.NotifyCallFuncInp{Pay: models})
+	// 回调业务（同步执行，失败返回错误交由支付平台重试）
+	err = payment.NotifyCall(ctx, &payin.NotifyCallFuncInp{Pay: models})
 	return
 }

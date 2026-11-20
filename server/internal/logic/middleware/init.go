@@ -136,7 +136,7 @@ func (s *sMiddleware) Addon(r *ghttp.Request) {
 
 	if contexts.Get(ctx).Module == "" {
 		g.Log().Warning(ctx, "application module is not initialized.")
-		return
+		response.JsonExit(r, gcode.CodeInternalError.Code(), "服务模块未初始化")
 	}
 
 	// 替换掉应用模块前缀
@@ -144,19 +144,19 @@ func (s *sMiddleware) Addon(r *ghttp.Request) {
 	ss := gstr.Explode("/", path)
 	if len(ss) == 0 {
 		g.Log().Warning(ctx, "addon was not recognized.")
-		return
+		response.JsonExit(r, gcode.CodeNotFound.Code(), "插件路由不存在")
 	}
 
 	module := addons.GetModule(ss[0])
 	if module == nil {
 		g.Log().Warningf(ctx, "addon module = nil, name:%v", ss[0])
-		return
+		response.JsonExit(r, gcode.CodeNotFound.Code(), "插件不存在或未启用")
 	}
 
 	sk := module.GetSkeleton()
 	if sk == nil {
 		g.Log().Warningf(ctx, "addon skeleton = nil, name:%v", ss[0])
-		return
+		response.JsonExit(r, gcode.CodeInternalError.Code(), "插件配置异常")
 	}
 
 	contexts.SetAddonName(ctx, sk.Name)

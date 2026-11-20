@@ -53,7 +53,7 @@
         }"
       >
         <n-alert type="info">
-          <div v-html="config.cashTips"></div>
+          <div v-html="sanitizeHtml(config.cashTips)"></div>
         </n-alert>
         <n-form
           :model="formParams"
@@ -162,6 +162,7 @@
   import { getUserInfo } from '@/api/system/user';
   import { getCashConfig } from '@/api/sys/config';
   import { adaTableScrollX } from '@/utils/hotgo';
+  import { sanitizeHtml } from '@/utils/sanitizeHtml';
 
   interface Props {
     type?: string;

@@ -42,6 +42,10 @@ func (s *sSysTable) Model(ctx context.Context, option ...*handler.Option) *gdb.M
 
 // List 获取列表
 func (s *sSysTable) List(ctx context.Context, in *sysin.TableListInp) (list []*sysin.TableListModel, totalCount int, err error) {
+	if err = validate.PreFilter(ctx, in); err != nil {
+		return
+	}
+
 	mod := s.Model(ctx)
 	cols := dao.AddonHgexampleTable.Columns()
 
@@ -61,7 +65,7 @@ func (s *sSysTable) List(ctx context.Context, in *sysin.TableListInp) (list []*s
 		mod = mod.Where(cols.Switch, in.Switch)
 	}
 
-	if len(in.Price) > 0 {
+	if len(in.Price) == 2 {
 		if in.Price[0] > 0 && in.Price[1] > 0 {
 			mod = mod.WhereBetween(cols.Price, in.Price[0], in.Price[1])
 		} else if in.Price[0] > 0 && in.Price[1] == 0 {
@@ -80,11 +84,11 @@ func (s *sSysTable) List(ctx context.Context, in *sysin.TableListInp) (list []*s
 	}
 
 	if !in.Flag.IsNil() {
-		mod = mod.Where(fmt.Sprintf(`JSON_CONTAINS(%s,'%v')`, cols.Flag, in.Flag))
+		mod = mod.Where(fmt.Sprintf(`JSON_CONTAINS(%s,?)`, cols.Flag), in.Flag.String())
 	}
 
 	if !in.Hobby.IsNil() {
-		mod = mod.Where(fmt.Sprintf(`JSON_CONTAINS(%s,'%v')`, cols.Hobby, in.Hobby))
+		mod = mod.Where(fmt.Sprintf(`JSON_CONTAINS(%s,?)`, cols.Hobby), in.Hobby.String())
 	}
 
 	totalCount, err = mod.Clone().Count()

@@ -12,6 +12,9 @@ import (
 	"hotgo/internal/service"
 	"hotgo/utility/file"
 	"hotgo/utility/format"
+	"io"
+	"net"
+	"net/url"
 	"time"
 
 	"github.com/gogf/gf/v2/errors/gerror"
@@ -68,13 +71,22 @@ func (s *sCommonUpload) UploadPart(ctx context.Context, in *sysin.UploadPartInp)
 	return
 }
 
+// imageTransferMaxSize 图片转存最大读取大小，防止超大响应占满内存
+const imageTransferMaxSize = 50 << 20
+
 // ImageTransferStorage 图片链接转存
 func (s *sCommonUpload) ImageTransferStorage(ctx context.Context, in *sysin.ImageTransferStorageInp) (res *sysin.ImageTransferStorageModel, err error) {
-	if !gstr.HasPrefix(in.Url, "http://") && !gstr.HasPrefix(in.Url, "https://") {
+	u, err := url.Parse(in.Url)
+	if err != nil || (u.Scheme != "http" && u.Scheme != "https") {
 		return nil, gerror.New("仅支持 HTTP/HTTPS 协议的图片链接")
 	}
 
-	resp, err := g.Client().SetTimeout(time.Second*30).Get(ctx, in.Url)
+	// 校验目标主机地址，防止 SSRF
+	if err = checkTransferHost(u.Hostname()); err != nil {
+		return nil, err
+	}
+
+	resp, err := g.Client().SetTimeout(time.Second * 30).SetRedirectLimit(0).Get(ctx, in.Url)
 	if err != nil {
 		return nil, err
 	}
@@ -89,9 +101,19 @@ func (s *sCommonUpload) ImageTransferStorage(ctx context.Context, in *sysin.Imag
 		return nil, gerror.New("资源不是图片类型")
 	}
 
-	content := resp.ReadAll()
+	if resp.ContentLength > imageTransferMaxSize {
+		return nil, gerror.New("图片内容过大")
+	}
+
+	content, err := io.ReadAll(io.LimitReader(resp.Body, imageTransferMaxSize+1))
+	if err != nil {
+		return nil, err
+	}
 	if len(content) == 0 {
 		return nil, gerror.New("图片内容为空")
+	}
+	if len(content) > imageTransferMaxSize {
+		return nil, gerror.New("图片内容过大")
 	}
 
 	res = new(sysin.ImageTransferStorageModel)
@@ -100,5 +122,30 @@ func (s *sCommonUpload) ImageTransferStorage(ctx context.Context, in *sysin.Imag
 		return nil, gerror.Newf("创建文件头失败：%v", err)
 	}
 	res.AttachmentListModel, err = s.UploadFile(ctx, storager.KindImg, &ghttp.UploadFile{FileHeader: fileHeader})
+	return
+}
+
+// checkTransferHost 校验转存目标主机，拦截内网/回环等私网地址
+func checkTransferHost(host string) (err error) {
+	if host == "" {
+		return gerror.New("图片链接缺少主机地址")
+	}
+
+	var ips []net.IP
+	if ip := net.ParseIP(host); ip != nil {
+		ips = append(ips, ip)
+	} else {
+		ips, err = net.LookupIP(host)
+		if err != nil || len(ips) == 0 {
+			return gerror.New("图片链接主机地址解析失败")
+		}
+	}
+
+	for _, ip := range ips {
+		if ip.IsLoopback() || ip.IsPrivate() || ip.IsUnspecified() ||
+			ip.IsLinkLocalUnicast() || ip.IsLinkLocalMulticast() || ip.IsMulticast() {
+			return gerror.New("图片链接目标地址不允许访问")
+		}
+	}
 	return
 }

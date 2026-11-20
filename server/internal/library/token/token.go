@@ -235,11 +235,14 @@ func ParseLoginUser(r *ghttp.Request) (user *model.Identity, err error) {
 
 		duration := time.Second * gconv.Duration(config.Expires)
 
-		if err = cache.Instance().Set(ctx, tokenKey, token, duration); err != nil {
+		// 使用局部变量记录刷新错误，避免异步写入外层返回值造成数据竞争
+		if rerr := cache.Instance().Set(ctx, tokenKey, token, duration); rerr != nil {
+			g.Log().Warningf(ctx, "refreshToken set tokenKey err:%+v", rerr)
 			return
 		}
 
-		if err = cache.Instance().Set(ctx, bindKey, tokenKey, duration); err != nil {
+		if rerr := cache.Instance().Set(ctx, bindKey, tokenKey, duration); rerr != nil {
+			g.Log().Warningf(ctx, "refreshToken set bindKey err:%+v", rerr)
 			return
 		}
 	}

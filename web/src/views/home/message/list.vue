@@ -57,6 +57,7 @@
 
 <script lang="ts" setup>
   import { onMounted, ref } from 'vue';
+  import { sanitizeHtml } from '@/utils/sanitizeHtml';
   import { getIcon, MessageRow, parseMessage } from '@/enums/systemMessageEnum';
   import { MessageList, UpRead } from '@/api/apply/notice';
   import { debounce } from 'lodash-es';
@@ -146,7 +147,7 @@
   });
 
   function filters(data) {
-    return data.replace(/\n/g, '<br>');
+    return sanitizeHtml(data.replace(/\n/g, '<br>'));
   }
 </script>
 
