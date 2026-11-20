@@ -47,6 +47,8 @@ func WsPage(r *ghttp.Request) {
 	if err != nil {
 		return
 	}
+	// 限制单条消息最大512KB，防止超大消息占用内存导致拒绝服务
+	conn.SetReadLimit(512 * 1024)
 	currentTime := uint64(gtime.Now().Unix())
 	client := NewClient(r, conn, currentTime)
 	go client.read()

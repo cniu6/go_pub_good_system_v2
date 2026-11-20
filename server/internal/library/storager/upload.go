@@ -105,6 +105,12 @@ func DoUpload(ctx context.Context, typ string, file *ghttp.UploadFile) (result *
 
 // ValidateFileMeta 验证文件元数据
 func ValidateFileMeta(typ string, meta *FileMeta) (err error) {
+	// 危险扩展名一律拒绝，防止上传可执行脚本到同域静态目录造成存储型XSS/代码执行
+	if IsDangerousExt(meta.Ext) {
+		err = gerror.Newf("上传文件类型不允许:%v", meta.Ext)
+		return
+	}
+
 	switch typ {
 	case KindImg:
 		if !IsImgType(meta.Ext) {

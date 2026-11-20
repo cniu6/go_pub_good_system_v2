@@ -122,6 +122,21 @@ var (
 		"apk":   "application/vnd.android.package-archive",
 		"ipa":   "application/octet-stream",
 	}
+
+	// 危险文件类型：上传目录作为同域静态资源对外提供，
+	// 这些扩展名可被浏览器解析执行脚本(存储型XSS)或被服务端当作可执行文件，一律禁止上传
+	dangerousType = g.MapStrStr{
+		"html": "", "htm": "", "xhtml": "", "xht": "", "shtml": "",
+		"xml": "", "xsl": "", "xslt": "",
+		"svg": "", "svgz": "",
+		"js": "", "jse": "", "mjs": "", "vbs": "", "vbe": "", "ws": "", "wsf": "",
+		"mht": "", "mhtml": "", "swf": "", "jar": "",
+		"php": "", "php3": "", "php4": "", "php5": "", "php7": "", "phtml": "",
+		"jsp": "", "jspa": "", "jspx": "", "asp": "", "aspx": "", "ascx": "", "ashx": "", "asmx": "", "axd": "",
+		"exe": "", "dll": "", "bat": "", "cmd": "", "com": "", "scr": "",
+		"cgi": "", "pl": "", "py": "", "pyc": "", "sh": "", "bash": "",
+		"ps1": "", "ps2": "", "htaccess": "",
+	}
 )
 
 // IsImgType 判断是否为图片
@@ -203,6 +218,12 @@ func GetFileKind(ext string) string {
 // Ext 获取文件后缀
 func Ext(baseName string) string {
 	return gstr.ToLower(gstr.StrEx(path.Ext(baseName), "."))
+}
+
+// IsDangerousExt 是否为危险文件类型（可被浏览器执行脚本或服务端执行的扩展名）
+func IsDangerousExt(ext string) bool {
+	_, ok := dangerousType[ext]
+	return ok
 }
 
 // UploadFileByte 获取上传文件的byte
