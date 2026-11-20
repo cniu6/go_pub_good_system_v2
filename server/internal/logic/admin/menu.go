@@ -53,8 +53,25 @@ func (s *sAdminMenu) Delete(ctx context.Context, in *adminin.MenuDeleteInp) (err
 	if !exist.IsEmpty() {
 		return gerror.New("请先删除该菜单下的所有菜单！")
 	}
-	_, err = dao.AdminMenu.Ctx(ctx).Where(dao.AdminMenu.Columns().Id, in.Id).Delete()
-	return
+
+	err = g.DB().Transaction(ctx, func(ctx context.Context, tx gdb.TX) (err error) {
+		// 清理角色与菜单的绑定，避免残留孤儿权限数据
+		if _, err = dao.AdminRoleMenu.Ctx(ctx).Where(dao.AdminRoleMenu.Columns().MenuId, in.Id).Delete(); err != nil {
+			err = gerror.Wrap(err, consts.ErrorORM)
+			return
+		}
+		if _, err = dao.AdminMenu.Ctx(ctx).Where(dao.AdminMenu.Columns().Id, in.Id).Delete(); err != nil {
+			err = gerror.Wrap(err, consts.ErrorORM)
+			return
+		}
+		return
+	})
+	if err != nil {
+		return
+	}
+
+	// 菜单删除后同步刷新权限策略，避免已删除菜单的权限继续生效
+	return casbin.Refresh(ctx)
 }
 
 // VerifyUnique 验证菜单唯一属性
@@ -104,7 +121,7 @@ func (s *sAdminMenu) Edit(ctx context.Context, in *adminin.MenuEditInp) (err err
 		return
 	}
 
-	return g.DB().Transaction(ctx, func(ctx context.Context, tx gdb.TX) error {
+	err = g.DB().Transaction(ctx, func(ctx context.Context, tx gdb.TX) error {
 		in.Pid, in.Level, in.Tree, err = hgorm.AutoUpdateTree(ctx, &dao.AdminMenu, in.Id, in.Pid)
 		if err != nil {
 			return err
@@ -121,8 +138,14 @@ func (s *sAdminMenu) Edit(ctx context.Context, in *adminin.MenuEditInp) (err err
 				return err
 			}
 		}
-		return casbin.Refresh(ctx)
+		return nil
 	})
+	if err != nil {
+		return
+	}
+
+	// 事务提交后再刷新权限，确保加载的是已提交的菜单数据
+	return casbin.Refresh(ctx)
 }
 
 // List 获取菜单列表
@@ -244,8 +267,8 @@ func (s *sAdminMenu) LoginPermissions(ctx context.Context, memberId int64) (list
 	var (
 		allPermissions []*Permissions
 		mod            = dao.AdminMenu.Ctx(ctx).Fields(dao.AdminMenu.Columns().Permissions).
-			Where(dao.AdminMenu.Columns().Status, consts.StatusEnabled).
-			WhereNot(dao.AdminMenu.Columns().Permissions, "")
+				Where(dao.AdminMenu.Columns().Status, consts.StatusEnabled).
+				WhereNot(dao.AdminMenu.Columns().Permissions, "")
 	)
 
 	// 非超管验证允许的菜单列表

@@ -91,16 +91,13 @@ func getDbLink(ctx context.Context) *gvar.Var {
 
 }
 
-func loadPermissions(ctx context.Context) {
+// loadRules 从数据库加载权限规则，供初始化和刷新使用
+func loadRules(ctx context.Context) (rules [][]string, err error) {
 	type Policy struct {
 		Key         string `json:"key"`
 		Permissions string `json:"permissions"`
 	}
-	var (
-		rules   [][]string
-		polices []*Policy
-		err     error
-	)
+	var polices []*Policy
 	//别名拼接 r.key m.permissions
 	q := func(alias string, column string) string {
 		return fmt.Sprintf("%s.%s", alias, column)
@@ -115,8 +112,7 @@ func loadPermissions(ctx context.Context) {
 		WhereNot(q("r", dao.AdminRole.Columns().Key), consts.SuperRoleKey).
 		Scan(&polices)
 	if err != nil {
-		g.Log().Fatalf(ctx, "loadPermissions Scan err:%v", err)
-		return
+		return nil, err
 	}
 
 	for _, policy := range polices {
@@ -128,6 +124,15 @@ func loadPermissions(ctx context.Context) {
 		} else {
 			rules = append(rules, []string{policy.Key, policy.Permissions, ActionAll})
 		}
+	}
+	return
+}
+
+func loadPermissions(ctx context.Context) {
+	rules, err := loadRules(ctx)
+	if err != nil {
+		g.Log().Fatalf(ctx, "loadPermissions Scan err:%v", err)
+		return
 	}
 
 	if _, err = Enforcer.AddPolicies(rules); err != nil {
@@ -155,10 +160,15 @@ func Clear(ctx context.Context) (err error) {
 	return
 }
 
+// Refresh 刷新权限策略。先加载新规则再替换，加载失败时保留原有策略，避免权限被清空
 func Refresh(ctx context.Context) (err error) {
-	if err = Clear(ctx); err != nil {
-		return err
+	rules, err := loadRules(ctx)
+	if err != nil {
+		return
 	}
-	loadPermissions(ctx)
+	if err = Clear(ctx); err != nil {
+		return
+	}
+	_, err = Enforcer.AddPolicies(rules)
 	return
 }

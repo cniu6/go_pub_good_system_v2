@@ -262,6 +262,17 @@ func HasFile(ctx context.Context, md5 string) (res *entity.SysAttachment, err er
 func CheckMultipart(ctx context.Context, in *CheckMultipartParams) (res *CheckMultipartModel, err error) {
 	res = new(CheckMultipartModel)
 
+	// md5 将参与分片文件路径拼接与上传事件ID生成，必须限制为标准md5格式
+	if !isMd5Str(in.Md5) {
+		err = gerror.New("md5格式不正确")
+		return
+	}
+
+	if in.ShardCount < 1 || in.ShardCount > 10000 {
+		err = gerror.New("分片数量超出允许范围")
+		return
+	}
+
 	meta := new(FileMeta)
 	meta.Filename = in.FileName
 	meta.Size = in.Size
@@ -320,6 +331,19 @@ func CalcUploadProgress(uploadedIndex []int, shardCount int) float64 {
 	return format.Round2Float64(float64(len(uploadedIndex)) / float64(shardCount) * 100)
 }
 
+// isMd5Str 校验是否为标准32位md5十六进制串
+func isMd5Str(s string) bool {
+	if len(s) != 32 {
+		return false
+	}
+	for _, c := range s {
+		if !('0' <= c && c <= '9') && !('a' <= c && c <= 'f') && !('A' <= c && c <= 'F') {
+			return false
+		}
+	}
+	return true
+}
+
 // GenUploadId 生成上传ID
 func GenUploadId(ctx context.Context, md5 string) string {
 	return fmt.Sprintf("%v:%v:%v@%v", md5, contexts.GetUserId(ctx), contexts.GetModule(ctx), config.Drive)
@@ -370,12 +394,29 @@ func DelMultipartProgress(ctx context.Context, in *MultipartProgress) (err error
 
 // UploadPart 上传分片
 func UploadPart(ctx context.Context, in *UploadPartParams) (res *UploadPartModel, err error) {
+	// md5 将直接参与分片文件路径拼接，必须校验，防止路径穿越写入/删除任意目录
+	if !isMd5Str(in.Md5) {
+		err = gerror.New("md5格式不正确")
+		return
+	}
+
 	in.mp, err = GetMultipartProgress(ctx, in.UploadId)
 	if err != nil {
 		return nil, err
 	}
 	if in.mp == nil {
 		err = gerror.New("分片事件不存在，请重新上传！")
+		return
+	}
+
+	// 校验上传事件ID与md5一致，防止用他人或其他会话的uploadId携带恶意md5路径
+	if in.UploadId != GenUploadId(ctx, in.Md5) {
+		err = gerror.New("分片事件与文件校验不匹配")
+		return
+	}
+
+	if in.Index < 1 || in.Index > in.mp.ShardCount {
+		err = gerror.New("分片索引超出范围")
 		return
 	}
 

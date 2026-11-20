@@ -24,11 +24,16 @@ import (
 	"hotgo/internal/library/wechat"
 	"hotgo/internal/model/input/commonin"
 	"hotgo/internal/service"
+	nurl "net/url"
+	"sync"
 	"time"
+
+	"github.com/gogf/gf/v2/text/gstr"
 )
 
 type sCommonWechat struct {
 	temp map[string]*AuthorizeCallState
+	mu   sync.RWMutex
 }
 
 // AuthorizeCallState 微信授权回调参数
@@ -84,11 +89,17 @@ func (s *sCommonWechat) Authorize(ctx context.Context, in *commonin.WechatAuthor
 		return
 	}
 
+	// 校验同步跳转地址，防止开放重定向被用于钓鱼
+	if err = checkSyncRedirect(in.SyncRedirect, basic.Domain); err != nil {
+		return
+	}
+
 	url, err := wechat.GetOauthURL(ctx, redirectUri, scope, state)
 	if err != nil {
 		return
 	}
 
+	s.mu.Lock()
 	s.temp[state] = &AuthorizeCallState{
 		State:        state,
 		MemberId:     memberId,
@@ -96,18 +107,25 @@ func (s *sCommonWechat) Authorize(ctx context.Context, in *commonin.WechatAuthor
 		SyncRedirect: in.SyncRedirect,
 		Tick:         gtime.Now(),
 	}
+	s.mu.Unlock()
 	response.Redirect(g.RequestFromCtx(ctx), url)
 	return
 }
 
 func (s *sCommonWechat) AuthorizeCall(ctx context.Context, in *commonin.WechatAuthorizeCallInp) (res *commonin.WechatAuthorizeCallModel, err error) {
+	s.mu.RLock()
 	data, ok := s.temp[in.State]
+	s.mu.RUnlock()
 	if !ok || data == nil {
 		err = gerror.New("授权无效或已过期，请重试")
 		return
 	}
 
-	defer delete(s.temp, in.State)
+	defer func() {
+		s.mu.Lock()
+		delete(s.temp, in.State)
+		s.mu.Unlock()
+	}()
 
 	tk, err := wechat.GetUserAccessToken(ctx, in.Code)
 	if err != nil {
@@ -145,11 +163,49 @@ func (s *sCommonWechat) GetCacheKey(typ, ak string) string {
 	return fmt.Sprintf("%v:%v", typ, ak)
 }
 
+// checkSyncRedirect 校验授权完成后的同步跳转地址，仅允许相对路径或与本站域名同源的地址
+func checkSyncRedirect(redirect, domain string) (err error) {
+	if redirect == "" {
+		err = gerror.New("同步跳转地址不能为空")
+		return
+	}
+
+	u, err := nurl.Parse(redirect)
+	if err != nil {
+		err = gerror.New("同步跳转地址格式不正确")
+		return
+	}
+
+	// 相对路径直接放行，但禁止 //host 形式的协议相对地址
+	if u.Host == "" {
+		if gstr.HasPrefix(redirect, "//") {
+			err = gerror.New("同步跳转地址不合法")
+			return
+		}
+		return nil
+	}
+
+	base, err := nurl.Parse(domain)
+	if err != nil || base.Host == "" {
+		err = gerror.New("站点域名配置不正确")
+		return
+	}
+
+	if !gstr.Equal(u.Host, base.Host) {
+		err = gerror.New("同步跳转地址必须为本站地址")
+		return
+	}
+	return nil
+}
+
 // CleanTempMap 清理临时map
 func (s *sCommonWechat) CleanTempMap(ctx context.Context) {
-	t := gtime.Now().Add(time.Second * 600)
+	// 清理超过10分钟未完成回调的授权标记
+	deadline := gtime.Now().Add(-time.Second * 600)
+	s.mu.Lock()
+	defer s.mu.Unlock()
 	for _, state := range s.temp {
-		if state.Tick.After(t) {
+		if state.Tick.Before(deadline) {
 			delete(s.temp, state.State)
 		}
 	}

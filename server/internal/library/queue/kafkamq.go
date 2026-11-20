@@ -244,7 +244,7 @@ func (consumer *KaConsumer) ConsumeClaim(session sarama.ConsumerGroupSession, cl
 	// `ConsumeClaim` 方法已经是 goroutine 调用 不要在该方法内进行 goroutine
 	for message := range claim.Messages() {
 		// 处理失败不提交offset，等待下次重平衡或重拉时重新消费，保证至少消费一次
-		err := consumer.receiveDoFun(MqMsg{
+		err := safeReceiveDo(consumer.receiveDoFun, MqMsg{
 			RunType:   ReceiveMsg,
 			Topic:     message.Topic,
 			Body:      message.Value,

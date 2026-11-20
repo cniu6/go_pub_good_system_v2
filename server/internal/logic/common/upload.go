@@ -86,7 +86,7 @@ func (s *sCommonUpload) ImageTransferStorage(ctx context.Context, in *sysin.Imag
 		return nil, err
 	}
 
-	resp, err := g.Client().SetTimeout(time.Second * 30).SetRedirectLimit(0).Get(ctx, in.Url)
+	resp, err := g.Client().SetTimeout(time.Second*30).SetRedirectLimit(0).Get(ctx, in.Url)
 	if err != nil {
 		return nil, err
 	}

@@ -259,7 +259,12 @@ func (s *sAdminRole) Edit(ctx context.Context, in *adminin.RoleEditInp) (err err
 			// 如果当前角色有子级,更新子级tree关系树
 			return updateRoleChildrenTree(ctx, in.Id, in.Level, in.Tree)
 		})
-		return
+		if err != nil {
+			return
+		}
+
+		// 角色的key/status可能发生变化，提交后刷新权限策略
+		return casbin.Refresh(ctx)
 	}
 
 	// 新增
@@ -328,10 +333,24 @@ func (s *sAdminRole) Delete(ctx context.Context, in *adminin.RoleDeleteInp) (err
 		return gerror.New("请先删除该角色下得所有用户账号！")
 	}
 
-	if _, err = dao.AdminRole.Ctx(ctx).Where("id", in.Id).Delete(); err != nil {
-		err = gerror.Wrap(err, consts.ErrorORM)
+	err = g.DB().Transaction(ctx, func(ctx context.Context, tx gdb.TX) (err error) {
+		// 清理角色与菜单的绑定，避免残留孤儿权限数据
+		if _, err = dao.AdminRoleMenu.Ctx(ctx).Where(dao.AdminRoleMenu.Columns().RoleId, in.Id).Delete(); err != nil {
+			err = gerror.Wrap(err, consts.ErrorORM)
+			return
+		}
+		if _, err = dao.AdminRole.Ctx(ctx).Where("id", in.Id).Delete(); err != nil {
+			err = gerror.Wrap(err, consts.ErrorORM)
+			return
+		}
+		return
+	})
+	if err != nil {
+		return
 	}
-	return
+
+	// 角色删除后同步刷新权限策略，避免已删除角色的权限继续生效或被复用key继承
+	return casbin.Refresh(ctx)
 }
 
 func (s *sAdminRole) DataScopeSelect() (res form.Selects) {

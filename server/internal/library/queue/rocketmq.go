@@ -201,7 +201,7 @@ func (r *RocketMq) ListenReceiveMsgDo(topic string, receiveDo func(mqMsg MqMsg) 
 			wg.Add(1)
 			_ = rocketManager.goPool.Add(ctx, func(ctx context.Context) {
 				defer wg.Done()
-				if err := receiveDo(MqMsg{
+				if err := safeReceiveDo(receiveDo, MqMsg{
 					RunType: ReceiveMsg,
 					Topic:   item.Topic,
 					MsgId:   item.MsgId,
