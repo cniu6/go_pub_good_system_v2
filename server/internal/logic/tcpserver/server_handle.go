@@ -43,6 +43,17 @@ func (s *sTCPServer) onServerLogin(ctx context.Context, req *tcp.ServerLoginReq)
 		return
 	}
 
+	// 校验时间戳时效，防止登录签名被捕获后无限重放（允许5分钟时钟偏差）
+	diff := gtime.Timestamp() - req.Timestamp
+	if diff < 0 {
+		diff = -diff
+	}
+	if diff > 300 {
+		res.SetError(gerror.New("登录请求已过期，请检查客户端时间"))
+		_ = conn.Send(ctx, res)
+		return
+	}
+
 	// 验证签名
 	sign := encrypt.Md5ToString(fmt.Sprintf("%v%v%v", models.Appid, req.Timestamp, models.SecretKey))
 	if sign != req.Sign {
