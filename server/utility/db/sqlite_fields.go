@@ -2,7 +2,6 @@ package db
 
 import (
 	"context"
-	"fmt"
 	"strings"
 
 	"github.com/gogf/gf/v2/container/gmap"
@@ -21,7 +20,7 @@ import (
 // }
 
 func getSQLiteSchemaBySql(ctx context.Context, tableName string, db gdb.DB) (string, error) {
-	schemaRes, err := db.GetValue(ctx, fmt.Sprintf(`SELECT sql FROM sqlite_master WHERE type='table' AND name='%s';`, tableName))
+	schemaRes, err := db.GetValue(ctx, `SELECT sql FROM sqlite_master WHERE type='table' AND name=?;`, tableName)
 	if err != nil {
 		return "", err
 	}

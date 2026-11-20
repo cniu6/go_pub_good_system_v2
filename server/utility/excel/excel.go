@@ -44,6 +44,20 @@ var (
 	}
 )
 
+// sanitizeCellValue 防止公式注入：以 = + - @ 或制表符/换行开头的字符串前加单引号，
+// 避免导出文件中包含用户可控数据时在Excel中被当作公式执行（DDE/RCE）
+func sanitizeCellValue(v interface{}) interface{} {
+	s, ok := v.(string)
+	if !ok || s == "" {
+		return v
+	}
+	switch s[0] {
+	case '=', '+', '-', '@', '\t', '\r', '\n':
+		return "'" + s
+	}
+	return v
+}
+
 // ExportByStructs 导出切片结构体到excel表格
 func ExportByStructs(ctx context.Context, tags []string, list interface{}, fileName string, sheetName string) (err error) {
 	f := excelize.NewFile()
@@ -113,7 +127,7 @@ func fillByStructs(f *excelize.File, tags []string, list interface{}, sheetName 
 		value := reflect.ValueOf(v)
 		row := make([]interface{}, 0)
 		for l := 0; l < t.NumField(); l++ {
-			val := value.Field(l).Interface()
+			val := sanitizeCellValue(value.Field(l).Interface())
 			row = append(row, val)
 		}
 		rowNum++
@@ -230,7 +244,7 @@ func fillByStructsStream(f *excelize.File, tags []string, sheetName string, batc
 			}
 			cells := make([]interface{}, len(cols))
 			for i, v := range cols {
-				cells[i] = excelize.Cell{Value: v, StyleID: styleID}
+				cells[i] = excelize.Cell{Value: sanitizeCellValue(v), StyleID: styleID}
 			}
 			cell, cellErr := excelize.CoordinatesToCellName(1, rowIdx)
 			if cellErr != nil {
