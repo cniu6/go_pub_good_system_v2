@@ -211,22 +211,20 @@ func GetLocalIP() (ip string, err error) {
 }
 
 // GetClientIp 获取客户端IP
+// X-Forwarded-For 取最后一跳：该值由最外层反向代理追加，可有效防止客户端伪造前几跳IP。
+// 如果应用直接暴露公网（无代理），XFF 整体可被伪造，此时应使用 r.GetClientIp() 的 RemoteAddr。
 func GetClientIp(r *ghttp.Request) string {
 	if r == nil {
 		return ""
 	}
-	ip := r.Header.Get("X-Forwarded-For")
-	if ip == "" {
-		ip = r.GetClientIp()
+	xff := r.Header.Get("X-Forwarded-For")
+	if xff == "" {
+		return r.GetClientIp()
 	}
 
-	// 兼容部分云厂商CDN，如果存在多个，默认取第一个
-	if gstr.Contains(ip, ",") {
-		ip = gstr.StrTillEx(ip, ",")
+	ips := gstr.SplitAndTrim(xff, ",")
+	if len(ips) == 0 {
+		return r.GetClientIp()
 	}
-
-	if gstr.Contains(ip, ", ") {
-		ip = gstr.StrTillEx(ip, ", ")
-	}
-	return ip
+	return ips[len(ips)-1]
 }

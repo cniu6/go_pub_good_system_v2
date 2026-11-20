@@ -145,7 +145,7 @@ func (s *sAdminCash) Apply(ctx context.Context, in *adminin.CashApplyInp) (err e
 
 	count, err := dao.AdminCash.Ctx(ctx).
 		Where(dao.AdminCash.Columns().MemberId, in.MemberId).
-		Where(dao.AdminCash.Columns().Status, consts.StatusEnabled).
+		Where(dao.AdminCash.Columns().Status, consts.CashStatusWait).
 		Count()
 	if err != nil {
 		return
@@ -261,6 +261,12 @@ func (s *sAdminCash) Payment(ctx context.Context, in *adminin.CashPaymentInp) (e
 		return
 	}
 
+	// 状态白名单校验，防止写入非法状态
+	if in.Status != consts.CashStatusOk && in.Status != consts.CashStatusFail {
+		err = gerror.New("处理状态不正确")
+		return
+	}
+
 	var models *entity.AdminCash
 	if err = dao.AdminCash.Ctx(ctx).Where(dao.AdminCash.Columns().Id, in.Id).Scan(&models); err != nil {
 		return
@@ -271,15 +277,46 @@ func (s *sAdminCash) Payment(ctx context.Context, in *adminin.CashPaymentInp) (e
 		return
 	}
 
-	if models.Status == consts.CashStatusOk {
-		err = gerror.New("该提现已处理成功，不能再次操作！")
+	if models.Status != consts.CashStatusWait {
+		err = gerror.New("该提现已处理，不能再次操作！")
 		return
 	}
 
-	_, err = dao.AdminCash.Ctx(ctx).Where(dao.AdminCash.Columns().Id, models.Id).Data(g.Map{
-		dao.AdminCash.Columns().HandleAt: gtime.Now(),
-		dao.AdminCash.Columns().Status:   in.Status,
-		dao.AdminCash.Columns().Msg:      gstr.Trim(in.Msg, " "),
-	}).Update()
-	return
+	return g.DB().Transaction(ctx, func(ctx context.Context, tx gdb.TX) (err error) {
+		// 条件更新防止并发审核同时通过状态检查导致重复处理
+		result, err := dao.AdminCash.Ctx(ctx).
+			Where(dao.AdminCash.Columns().Id, models.Id).
+			Where(dao.AdminCash.Columns().Status, consts.CashStatusWait).
+			Data(g.Map{
+				dao.AdminCash.Columns().HandleAt: gtime.Now(),
+				dao.AdminCash.Columns().Status:   in.Status,
+				dao.AdminCash.Columns().Msg:      gstr.Trim(in.Msg, " "),
+			}).Update()
+		if err != nil {
+			return
+		}
+
+		affected, err := result.RowsAffected()
+		if err != nil {
+			return
+		}
+		if affected == 0 {
+			err = gerror.New("该提现已处理，不能再次操作！")
+			return
+		}
+
+		// 提现驳回需退回申请时扣除的余额，否则会造成资金丢失
+		if in.Status == consts.CashStatusFail {
+			_, err = service.AdminCreditsLog().SaveBalance(ctx, &adminin.CreditsLogSaveBalanceInp{
+				MemberId:    models.MemberId,
+				AppId:       contexts.GetModule(ctx),
+				AddonsName:  contexts.GetAddonName(ctx),
+				CreditGroup: consts.CreditGroupApplyCash,
+				Num:         models.Money,
+				MapId:       models.Id,
+				Remark:      "提现驳回退款",
+			})
+		}
+		return
+	})
 }

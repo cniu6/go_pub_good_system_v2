@@ -71,6 +71,16 @@ func (s *sPayRefund) Refund(ctx context.Context, in *payin.PayRefundInp) (res *p
 		return
 	}
 
+	// 退款金额校验，防止超额退款
+	refundLimit := models.ActualAmount
+	if refundLimit <= 0 {
+		refundLimit = models.PayAmount
+	}
+	if in.RefundMoney <= 0 || in.RefundMoney > refundLimit {
+		err = gerror.Newf("退款金额[%v]不合法，应大于0且不超过实付金额[%v]", in.RefundMoney, refundLimit)
+		return
+	}
+
 	var traceIds []string
 	if err = models.TraceIds.Scan(&traceIds); err != nil {
 		return
@@ -79,7 +89,30 @@ func (s *sPayRefund) Refund(ctx context.Context, in *payin.PayRefundInp) (res *p
 
 	refundSn := payment.GenRefundSn(ctx)
 
-	// 创建第三方平台退款
+	// 先原子占位退款标记，防止并发请求同时通过"未退款"检查而向三方重复发起退款
+	result, err := dao.PayLog.Ctx(ctx).
+		Where(dao.PayLog.Columns().Id, models.Id).
+		Where(dao.PayLog.Columns().IsRefund, consts.RefundStatusNo).
+		Data(g.Map{
+			dao.PayLog.Columns().RefundSn: refundSn,
+			dao.PayLog.Columns().IsRefund: consts.RefundStatusAgree,
+			dao.PayLog.Columns().TraceIds: gjson.New(traceIds),
+		}).
+		Update()
+	if err != nil {
+		return
+	}
+
+	ret, err := result.RowsAffected()
+	if err != nil {
+		return
+	}
+	if ret == 0 {
+		err = gerror.Newf("业务订单号[%v]退款已被处理，请勿重复操作", in.OrderSn)
+		return
+	}
+
+	// 创建第三方平台退款，失败则回退占位标记
 	req := payin.RefundInp{
 		Pay:         models,
 		RefundMoney: in.RefundMoney,
@@ -89,33 +122,11 @@ func (s *sPayRefund) Refund(ctx context.Context, in *payin.PayRefundInp) (res *p
 	}
 
 	if _, err = payment.New(models.PayType).Refund(ctx, req); err != nil {
+		_, _ = dao.PayLog.Ctx(ctx).WherePri(models.Id).Data(g.Map{
+			dao.PayLog.Columns().IsRefund: consts.RefundStatusNo,
+			dao.PayLog.Columns().RefundSn: "",
+		}).Update()
 		return
-	}
-
-	models.RefundSn = refundSn
-	models.IsRefund = consts.RefundStatusAgree
-	models.TraceIds = gjson.New(traceIds)
-
-	result, err := s.Model(ctx).
-		Fields(
-			dao.PayLog.Columns().RefundSn,
-			dao.PayLog.Columns().IsRefund,
-			dao.PayLog.Columns().TraceIds,
-		).
-		Where(dao.PayLog.Columns().Id, models.Id).
-		OmitEmpty().
-		Data(models).Update()
-	if err != nil {
-		return
-	}
-
-	ret, err := result.RowsAffected()
-	if err != nil {
-		return
-	}
-
-	if ret == 0 {
-		g.Log().Warningf(ctx, "Refund 没有被更新的数据行")
 	}
 
 	data := &entity.PayRefund{

@@ -9,6 +9,7 @@ import (
 	"context"
 	"github.com/gogf/gf/v2/errors/gerror"
 	"github.com/gogf/gf/v2/text/gregex"
+	"github.com/gogf/gf/v2/text/gstr"
 	"github.com/gogf/gf/v2/util/gconv"
 	"hotgo/internal/consts"
 	"hotgo/internal/model"
@@ -226,8 +227,18 @@ func genFilter(ctx context.Context, in entity.SysGenCodes) (err error) {
 			err = gerror.New("数据库表不能为空")
 			return
 		}
+		// 表名会参与生成SQL与文件内容，必须限制为合法标识符
+		if !gregex.IsMatchString(`^[a-zA-Z0-9_]+$`, in.TableName) {
+			err = gerror.New("数据库表名格式不正确，只能包含字母、数字和下划线")
+			return
+		}
 		if in.TableComment == "" {
 			err = gerror.New("菜单名称不能为空")
+			return
+		}
+		// 菜单名称会写入生成的sql文件后逐行执行，禁止换行符注入额外语句
+		if gstr.ContainsAny(in.TableComment, "\r\n") {
+			err = gerror.New("菜单名称不能包含换行符")
 			return
 		}
 	}

@@ -64,9 +64,16 @@ func (s *sSysGenCodes) Edit(ctx context.Context, in *sysin.GenCodesEditInp) (res
 			return
 		}
 
-		if temp.IsAddon && in.AddonName == "" {
-			err = gerror.New("插件模板必须选择一个有效的插件")
-			return
+		if temp.IsAddon {
+			if in.AddonName == "" {
+				err = gerror.New("插件模板必须选择一个有效的插件")
+				return
+			}
+			// 插件名会替换进生成路径模板，必须限制为合法标识符，防止路径穿越
+			if !gregex.IsMatchString(`^[a-zA-Z0-9_]+$`, in.AddonName) {
+				err = gerror.Newf("非法的插件名:%v", in.AddonName)
+				return
+			}
 		}
 	}
 
@@ -277,6 +284,12 @@ func (s *sSysGenCodes) TableSelect(ctx context.Context, in *sysin.GenCodesTableS
 
 // ColumnSelect 表字段选项
 func (s *sSysGenCodes) ColumnSelect(ctx context.Context, in *sysin.GenCodesColumnSelectInp) (res []*sysin.GenCodesColumnSelectModel, err error) {
+	// 表名将直接参与SQL拼接，必须限制为合法标识符，防止注入
+	if !gregex.IsMatchString(`^[a-zA-Z0-9_]+$`, in.Table) {
+		err = gerror.Newf("非法的表名:%v", in.Table)
+		return
+	}
+
 	var (
 		sql    string
 		config = g.DB(in.Name).GetConfig()

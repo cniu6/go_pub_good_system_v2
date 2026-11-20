@@ -209,16 +209,22 @@ func (s *sAdminMember) UpdateEmail(ctx context.Context, in *adminin.MemberUpdate
 		return
 	}
 
-	// 存在原绑定号码，需要进行验证
-	if mb.Email != "" {
-		err = service.SysEmsLog().VerifyCode(ctx, &sysin.VerifyEmsCodeInp{
-			Event: consts.EmsTemplateBind,
-			Email: mb.Email,
-			Code:  in.Code,
-		})
-		if err != nil {
-			return
-		}
+	// 新邮箱不允许与其他账号重复
+	if err = s.VerifyUnique(ctx, &adminin.VerifyUniqueInp{
+		Id:    memberId,
+		Where: g.Map{dao.AdminMember.Columns().Email: in.Email},
+	}); err != nil {
+		return
+	}
+
+	// 必须验证新邮箱的归属，原邮箱验证无法证明对新邮箱的控制权
+	err = service.SysEmsLog().VerifyCode(ctx, &sysin.VerifyEmsCodeInp{
+		Event: consts.EmsTemplateBind,
+		Email: in.Email,
+		Code:  in.Code,
+	})
+	if err != nil {
+		return
 	}
 
 	update := g.Map{
@@ -261,16 +267,22 @@ func (s *sAdminMember) UpdateMobile(ctx context.Context, in *adminin.MemberUpdat
 		return
 	}
 
-	// 存在原绑定号码，需要进行验证
-	if mb.Mobile != "" {
-		err = service.SysSmsLog().VerifyCode(ctx, &sysin.VerifyCodeInp{
-			Event:  consts.SmsTemplateBind,
-			Mobile: mb.Mobile,
-			Code:   in.Code,
-		})
-		if err != nil {
-			return
-		}
+	// 新手机号不允许与其他账号重复
+	if err = s.VerifyUnique(ctx, &adminin.VerifyUniqueInp{
+		Id:    memberId,
+		Where: g.Map{dao.AdminMember.Columns().Mobile: in.Mobile},
+	}); err != nil {
+		return
+	}
+
+	// 必须验证新手机号的归属，原手机号验证无法证明对新号码的控制权
+	err = service.SysSmsLog().VerifyCode(ctx, &sysin.VerifyCodeInp{
+		Event:  consts.SmsTemplateBind,
+		Mobile: in.Mobile,
+		Code:   in.Code,
+	})
+	if err != nil {
+		return
 	}
 
 	update := g.Map{
@@ -323,8 +335,15 @@ func (s *sAdminMember) UpdateProfile(ctx context.Context, in *adminin.MemberUpda
 
 // UpdatePwd 修改登录密码
 func (s *sAdminMember) UpdatePwd(ctx context.Context, in *adminin.MemberUpdatePwdInp) (err error) {
+	// 只允许修改当前登录用户的密码，不信任客户端传入的id
+	memberId := contexts.GetUserId(ctx)
+	if memberId <= 0 {
+		err = gerror.New("获取用户信息失败！")
+		return
+	}
+
 	var mb entity.AdminMember
-	if err = dao.AdminMember.Ctx(ctx).WherePri(in.Id).Scan(&mb); err != nil {
+	if err = dao.AdminMember.Ctx(ctx).WherePri(memberId).Scan(&mb); err != nil {
 		err = gerror.Wrap(err, "获取用户信息失败，请稍后重试！")
 		return
 	}
@@ -338,7 +357,7 @@ func (s *sAdminMember) UpdatePwd(ctx context.Context, in *adminin.MemberUpdatePw
 		dao.AdminMember.Columns().PasswordHash: gmd5.MustEncryptString(in.NewPassword + mb.Salt),
 	}
 
-	if _, err = dao.AdminMember.Ctx(ctx).WherePri(in.Id).Data(update).Update(); err != nil {
+	if _, err = dao.AdminMember.Ctx(ctx).WherePri(memberId).Data(update).Update(); err != nil {
 		err = gerror.Wrap(err, "更新登录密码失败，请稍后重试！")
 		return
 	}

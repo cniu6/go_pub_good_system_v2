@@ -243,7 +243,8 @@ func (consumer *KaConsumer) ConsumeClaim(session sarama.ConsumerGroupSession, cl
 	// https://github.com/Shopify/sarama/blob/master/consumer_group.go#L27-L29
 	// `ConsumeClaim` 方法已经是 goroutine 调用 不要在该方法内进行 goroutine
 	for message := range claim.Messages() {
-		_ = consumer.receiveDoFun(MqMsg{
+		// 处理失败不提交offset，等待下次重平衡或重拉时重新消费，保证至少消费一次
+		err := consumer.receiveDoFun(MqMsg{
 			RunType:   ReceiveMsg,
 			Topic:     message.Topic,
 			Body:      message.Value,
@@ -251,6 +252,10 @@ func (consumer *KaConsumer) ConsumeClaim(session sarama.ConsumerGroupSession, cl
 			Timestamp: message.Timestamp,
 			Partition: message.Partition,
 		})
+		if err != nil {
+			Logger().Warningf(session.Context(), "kafka consumer message fail topic:%v, offset:%v, err:%+v", message.Topic, message.Offset, err)
+			continue
+		}
 		session.MarkMessage(message, "")
 	}
 	return nil

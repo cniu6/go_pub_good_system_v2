@@ -139,7 +139,10 @@ func (r *RedisMq) ListenReceiveMsgDo(topic string, receiveDo func(mqMsg MqMsg) e
 		for range time.Tick(300 * time.Millisecond) {
 			mqMsgList := r.loopReadQueue(key)
 			for _, mqMsg := range mqMsgList {
-				_ = receiveDo(mqMsg)
+				if err := receiveDo(mqMsg); err != nil {
+					Logger().Warningf(ctx, "redis mq consumer message fail topic:%v, msgId:%v, err:%+v", mqMsg.Topic, mqMsg.MsgId, err)
+					r.requeueMsg(ctx, key, mqMsg)
+				}
 			}
 		}
 	}()
@@ -147,7 +150,10 @@ func (r *RedisMq) ListenReceiveMsgDo(topic string, receiveDo func(mqMsg MqMsg) e
 	go func() {
 		mqMsgCh, errCh := r.loopReadDelayQueue(key2)
 		for mqMsg := range mqMsgCh {
-			_ = receiveDo(mqMsg)
+			if err := receiveDo(mqMsg); err != nil {
+				Logger().Warningf(ctx, "redis mq consumer delay message fail topic:%v, msgId:%v, err:%+v", mqMsg.Topic, mqMsg.MsgId, err)
+				r.requeueMsg(ctx, key, mqMsg)
+			}
 		}
 		for err = range errCh {
 			if err != nil && err != context.Canceled && err != context.DeadlineExceeded {
@@ -165,6 +171,18 @@ func (r *RedisMq) ListenReceiveMsgDo(topic string, receiveDo func(mqMsg MqMsg) e
 // 生成队列key
 func (r *RedisMq) genKey(groupName string, topic string) string {
 	return fmt.Sprintf("queue:%s_%s", groupName, topic)
+}
+
+// requeueMsg 处理失败的消息重新入队（放至队列尾部），保证至少消费一次
+func (r *RedisMq) requeueMsg(ctx context.Context, key string, mqMsg MqMsg) {
+	data, err := json.Marshal(mqMsg)
+	if err != nil {
+		Logger().Warningf(ctx, "requeueMsg marshal fail msgId:%v, err:%+v", mqMsg.MsgId, err)
+		return
+	}
+	if _, err = g.Redis().Do(ctx, "LPUSH", key, data); err != nil {
+		Logger().Warningf(ctx, "requeueMsg redis LPUSH fail msgId:%v, err:%+v", mqMsg.MsgId, err)
+	}
 }
 
 func (r *RedisMq) loopReadQueue(key string) (mqMsgList []MqMsg) {

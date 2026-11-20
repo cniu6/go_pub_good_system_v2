@@ -215,7 +215,7 @@ type (
 		// GetTemplate 获取指定邮件模板
 		GetTemplate(ctx context.Context, template string, config *model.EmailConfig) (val string, err error)
 		// AllowSend 是否允许发送
-		AllowSend(ctx context.Context, models *entity.SysEmsLog, config *model.EmailConfig) (err error)
+		AllowSend(ctx context.Context, models *entity.SysEmsLog, event string, config *model.EmailConfig) (err error)
 		// NowDayIpSendCount 当天IP累计发送次数
 		NowDayIpSendCount(ctx context.Context, event string) (count int, err error)
 		// VerifyCode 效验验证码
@@ -379,7 +379,7 @@ type (
 		// GetTemplate 获取指定短信模板
 		GetTemplate(ctx context.Context, template string, config *model.SmsConfig) (val string, err error)
 		// AllowSend 是否允许发送
-		AllowSend(ctx context.Context, models *entity.SysSmsLog, config *model.SmsConfig) (err error)
+		AllowSend(ctx context.Context, models *entity.SysSmsLog, event string, config *model.SmsConfig) (err error)
 		// NowDayIpSendCount 当天IP累计发送次数
 		NowDayIpSendCount(ctx context.Context, event string) (count int, err error)
 		// VerifyCode 效验验证码

@@ -138,12 +138,12 @@ func (s *sSysEmsLog) Send(ctx context.Context, in *sysin.SendEmsInp) (err error)
 		return
 	}
 
-	if err = s.AllowSend(ctx, models, config); err != nil {
+	if err = s.AllowSend(ctx, models, in.Event, config); err != nil {
 		return
 	}
 
 	if consts.IsCodeEmsTemplate(in.Event) && in.Code == "" {
-		in.Code = grand.Digits(4)
+		in.Code = grand.Digits(6)
 	}
 
 	view, err := s.newView(ctx, in, config)
@@ -317,13 +317,9 @@ func (s *sSysEmsLog) GetTemplate(ctx context.Context, template string, config *m
 }
 
 // AllowSend 是否允许发送
-func (s *sSysEmsLog) AllowSend(ctx context.Context, models *entity.SysEmsLog, config *model.EmailConfig) (err error) {
-	if models == nil {
-		return
-	}
-
+func (s *sSysEmsLog) AllowSend(ctx context.Context, models *entity.SysEmsLog, event string, config *model.EmailConfig) (err error) {
 	// 富文本事件不限制
-	if models.Event == consts.EmsTemplateText {
+	if event == consts.EmsTemplateText {
 		return
 	}
 
@@ -334,13 +330,9 @@ func (s *sSysEmsLog) AllowSend(ctx context.Context, models *entity.SysEmsLog, co
 		}
 	}
 
-	if gtime.Now().Before(models.CreatedAt.Add(time.Second * time.Duration(config.MinInterval))) {
-		err = gerror.New("发送频繁，请稍后再试！")
-		return
-	}
-
+	// IP日限不依赖历史记录，必须无条件校验，否则通过更换邮箱即可无限发送
 	if config.MaxIpLimit > 0 {
-		count, err := s.NowDayIpSendCount(ctx, models.Event)
+		count, err := s.NowDayIpSendCount(ctx, event)
 		if err != nil {
 			return err
 		}
@@ -349,6 +341,15 @@ func (s *sSysEmsLog) AllowSend(ctx context.Context, models *entity.SysEmsLog, co
 			err = gerror.New("今天发送短信过多，请次日后再试！")
 			return err
 		}
+	}
+
+	if models == nil {
+		return
+	}
+
+	if gtime.Now().Before(models.CreatedAt.Add(time.Second * time.Duration(config.MinInterval))) {
+		err = gerror.New("发送频繁，请稍后再试！")
+		return
 	}
 	return
 }
@@ -421,10 +422,26 @@ func (s *sSysEmsLog) VerifyCode(ctx context.Context, in *sysin.VerifyEmsCodeInp)
 		return
 	}
 
-	_, err = dao.SysEmsLog.Ctx(ctx).Where(dao.SysEmsLog.Columns().Id, models.Id).Data(g.Map{
-		dao.SysEmsLog.Columns().Times:     models.Times + 1,
-		dao.SysEmsLog.Columns().Status:    consts.CodeStatusUsed,
-		dao.SysEmsLog.Columns().UpdatedAt: gtime.Now(),
+	cols := dao.SysEmsLog.Columns()
+	mod := dao.SysEmsLog.Ctx(ctx).Where(cols.Id, models.Id)
+	if in.Event != consts.EmsTemplateCode {
+		// 非通用事件验证码需原子消费，防止并发请求同时通过"未使用"检查导致重放
+		mod = mod.Where(cols.Status, consts.CodeStatusNotUsed)
+	}
+	result, err := mod.Data(g.Map{
+		cols.Times:     models.Times + 1,
+		cols.Status:    consts.CodeStatusUsed,
+		cols.UpdatedAt: gtime.Now(),
 	}).Update()
+	if err != nil {
+		return
+	}
+	affected, err := result.RowsAffected()
+	if err != nil {
+		return
+	}
+	if affected == 0 {
+		err = gerror.New("验证码已使用，请重新发送！")
+	}
 	return
 }

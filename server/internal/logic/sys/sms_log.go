@@ -121,11 +121,11 @@ func (s *sSysSmsLog) SendCode(ctx context.Context, in *sysin.SendCodeInp) (err e
 		return
 	}
 
-	if err = s.AllowSend(ctx, models, config); err != nil {
+	if err = s.AllowSend(ctx, models, in.Event, config); err != nil {
 		return
 	}
 
-	in.Code = grand.Digits(4)
+	in.Code = grand.Digits(6)
 
 	if err = sms.New(config.SmsDrive).SendCode(ctx, in); err != nil {
 		return
@@ -189,24 +189,16 @@ func (s *sSysSmsLog) GetTemplate(ctx context.Context, template string, config *m
 }
 
 // AllowSend 是否允许发送
-func (s *sSysSmsLog) AllowSend(ctx context.Context, models *entity.SysSmsLog, config *model.SmsConfig) (err error) {
-	if models == nil {
-		return
-	}
-
+func (s *sSysSmsLog) AllowSend(ctx context.Context, models *entity.SysSmsLog, event string, config *model.SmsConfig) (err error) {
 	if config == nil {
 		if config, err = service.SysConfig().GetSms(ctx); err != nil {
 			return
 		}
 	}
 
-	if gtime.Now().Before(models.CreatedAt.Add(time.Second * time.Duration(config.SmsMinInterval))) {
-		err = gerror.New("发送频繁，请稍后再试！")
-		return
-	}
-
+	// IP日限不依赖历史记录，必须无条件校验，否则通过更换手机号/邮箱即可无限发送
 	if config.SmsMaxIpLimit > 0 {
-		count, err := s.NowDayIpSendCount(ctx, models.Event)
+		count, err := s.NowDayIpSendCount(ctx, event)
 		if err != nil {
 			return err
 		}
@@ -215,6 +207,15 @@ func (s *sSysSmsLog) AllowSend(ctx context.Context, models *entity.SysSmsLog, co
 			err = gerror.New("今天发送短信过多，请次日后再试！")
 			return err
 		}
+	}
+
+	if models == nil {
+		return
+	}
+
+	if gtime.Now().Before(models.CreatedAt.Add(time.Second * time.Duration(config.SmsMinInterval))) {
+		err = gerror.New("发送频繁，请稍后再试！")
+		return
 	}
 	return
 }
@@ -280,10 +281,25 @@ func (s *sSysSmsLog) VerifyCode(ctx context.Context, in *sysin.VerifyCodeInp) (e
 		return
 	}
 
-	_, err = dao.SysSmsLog.Ctx(ctx).WherePri(models.Id).Data(g.Map{
+	mod := dao.SysSmsLog.Ctx(ctx).WherePri(models.Id)
+	if in.Event != consts.SmsTemplateCode {
+		// 非通用事件验证码需原子消费，防止并发请求同时通过"未使用"检查导致重放
+		mod = mod.Where(cols.Status, consts.CodeStatusNotUsed)
+	}
+	result, err := mod.Data(g.Map{
 		cols.Times:     models.Times + 1,
 		cols.Status:    consts.CodeStatusUsed,
 		cols.UpdatedAt: gtime.Now(),
 	}).Update()
+	if err != nil {
+		return
+	}
+	affected, err := result.RowsAffected()
+	if err != nil {
+		return
+	}
+	if affected == 0 {
+		err = gerror.New("验证码已使用，请重新发送！")
+	}
 	return
 }

@@ -191,15 +191,35 @@ func (r *RocketMq) ListenReceiveMsgDo(topic string, receiveDo func(mqMsg MqMsg) 
 	}
 
 	err = r.consumerIns.Subscribe(topic, consumer.MessageSelector{}, func(ctx context.Context, msgs ...*primitive.MessageExt) (consumer.ConsumeResult, error) {
+		var (
+			wg       sync.WaitGroup
+			mu       sync.Mutex
+			firstErr error
+		)
 		for _, item := range msgs {
+			item := item
+			wg.Add(1)
 			_ = rocketManager.goPool.Add(ctx, func(ctx context.Context) {
-				_ = receiveDo(MqMsg{
+				defer wg.Done()
+				if err := receiveDo(MqMsg{
 					RunType: ReceiveMsg,
 					Topic:   item.Topic,
 					MsgId:   item.MsgId,
 					Body:    item.Body,
-				})
+				}); err != nil {
+					Logger().Warningf(ctx, "rocketmq consumer message fail topic:%v, msgId:%v, err:%+v", item.Topic, item.MsgId, err)
+					mu.Lock()
+					if firstErr == nil {
+						firstErr = err
+					}
+					mu.Unlock()
+				}
 			})
+		}
+		// 等待本批消息处理完毕，有失败则要求稍后重投，保证至少消费一次
+		wg.Wait()
+		if firstErr != nil {
+			return consumer.ConsumeRetryLater, nil
 		}
 		return consumer.ConsumeSuccess, nil
 	})

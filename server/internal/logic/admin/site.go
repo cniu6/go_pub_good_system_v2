@@ -205,7 +205,7 @@ func (s *sAdminSite) MobileLogin(ctx context.Context, in *adminin.MobileLoginInp
 	}
 
 	var mb *entity.AdminMember
-	if err = dao.AdminMember.Ctx(ctx).Where("mobile ", in.Mobile).Scan(&mb); err != nil {
+	if err = dao.AdminMember.Ctx(ctx).Where("mobile", in.Mobile).Scan(&mb); err != nil {
 		err = gerror.Wrap(err, consts.ErrorORM)
 		return
 	}

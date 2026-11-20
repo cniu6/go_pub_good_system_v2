@@ -18,6 +18,7 @@ import (
 	"hotgo/internal/model/input/sysin"
 	"hotgo/internal/service"
 	"hotgo/utility/format"
+	"strings"
 )
 
 type sSysAttachment struct{}
@@ -36,9 +37,19 @@ func (s *sSysAttachment) Model(ctx context.Context, option ...*handler.Option) *
 	return handler.Model(dao.SysAttachment.Ctx(ctx), option...)
 }
 
+// memberModel 限定当前用户附件的查询模型，超管不限制
+func (s *sSysAttachment) memberModel(ctx context.Context) *gdb.Model {
+	mod := s.Model(ctx)
+	memberId := contexts.GetUserId(ctx)
+	if !service.AdminMember().VerifySuperId(ctx, memberId) {
+		mod = mod.Where(dao.SysAttachment.Columns().MemberId, memberId)
+	}
+	return mod
+}
+
 // Delete 删除附件
 func (s *sSysAttachment) Delete(ctx context.Context, in *sysin.AttachmentDeleteInp) (err error) {
-	if _, err = s.Model(ctx).WherePri(in.Id).Delete(); err != nil {
+	if _, err = s.memberModel(ctx).WherePri(in.Id).Delete(); err != nil {
 		err = gerror.Wrap(err, "删除附件失败，请稍后重试！")
 	}
 	return
@@ -46,7 +57,7 @@ func (s *sSysAttachment) Delete(ctx context.Context, in *sysin.AttachmentDeleteI
 
 // View 获取附件信息
 func (s *sSysAttachment) View(ctx context.Context, in *sysin.AttachmentViewInp) (res *sysin.AttachmentViewModel, err error) {
-	if err = s.Model(ctx).WherePri(in.Id).Scan(&res); err != nil {
+	if err = s.memberModel(ctx).WherePri(in.Id).Scan(&res); err != nil {
 		err = gerror.Wrap(err, "获取附件信息失败，请稍后重试！")
 	}
 	return
@@ -69,7 +80,7 @@ func (s *sSysAttachment) List(ctx context.Context, in *sysin.AttachmentListInp) 
 	}
 
 	if in.Name != "" {
-		mod = mod.WhereLike(dao.SysAttachment.Columns().Name, "%"+in.Name+"%")
+		mod = mod.WhereLike(dao.SysAttachment.Columns().Name, attachmentLikeKeyword(in.Name))
 	}
 
 	if in.Status > 0 {
@@ -113,6 +124,13 @@ func (s *sSysAttachment) ClearKind(ctx context.Context, in *sysin.AttachmentClea
 		err = gerror.Wrap(err, "删除附件上传类型失败，请稍后重试！")
 	}
 	return
+}
+
+// attachmentLikeKeyword 转义 LIKE 查询中的通配符，防止用户输入 %、_ 被当作通配符
+var attachmentLikeEscaper = strings.NewReplacer(`\`, `\\`, `%`, `\%`, `_`, `\_`)
+
+func attachmentLikeKeyword(s string) string {
+	return "%" + attachmentLikeEscaper.Replace(s) + "%"
 }
 
 // AttachmentKindOption 上传类型选项
