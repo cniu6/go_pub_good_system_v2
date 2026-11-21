@@ -82,8 +82,7 @@ func getDbLink(ctx context.Context) *gvar.Var {
 
 	for _, v := range link.Array() {
 		// 只获取主库
-		val := v.(map[string]interface{})
-		if val["role"] == "master" {
+		if val, ok := v.(map[string]interface{}); ok && val["role"] == "master" {
 			return gvar.New(val["link"])
 		}
 	}
@@ -133,6 +132,23 @@ func buildRules(ctx context.Context) (rules [][]string, err error) {
 	return rules, nil
 }
 
+// removeAllPolicies 清空内存策略并返回旧快照。RemovePolicies 会原地压缩切片，必须传复制后的策略。
+// 调用方须已持 Enforcer 锁
+func removeAllPolicies() (old [][]string, err error) {
+	policy, err := Enforcer.Enforcer.GetPolicy()
+	if err != nil {
+		return nil, gerror.Wrap(err, "获取 casbin 策略失败")
+	}
+	old = append([][]string(nil), policy...)
+	if len(old) == 0 {
+		return
+	}
+	if _, err = Enforcer.Enforcer.RemovePolicies(old); err != nil {
+		return nil, gerror.Wrap(err, "清理 casbin 策略失败")
+	}
+	return
+}
+
 func Clear(ctx context.Context) (err error) {
 	refreshMu.Lock()
 	defer refreshMu.Unlock()
@@ -141,17 +157,7 @@ func Clear(ctx context.Context) (err error) {
 	lock.Lock()
 	defer lock.Unlock()
 
-	policy, err := Enforcer.Enforcer.GetPolicy()
-	if err != nil {
-		return gerror.Wrap(err, "获取 casbin 策略失败")
-	}
-	if len(policy) == 0 {
-		return
-	}
-	// RemovePolicies 会原地压缩策略切片，不复制会漏删
-	if _, err = Enforcer.Enforcer.RemovePolicies(append([][]string(nil), policy...)); err != nil {
-		return gerror.Wrap(err, "清理 casbin 策略失败")
-	}
+	_, err = removeAllPolicies()
 	return
 }
 
@@ -169,29 +175,23 @@ func Refresh(ctx context.Context) (err error) {
 	lock.Lock()
 	defer lock.Unlock()
 
-	policy, err := Enforcer.Enforcer.GetPolicy()
+	old, err := removeAllPolicies()
 	if err != nil {
-		return gerror.Wrap(err, "获取 casbin 策略失败")
+		g.Log().Errorf(ctx, "casbin 清理旧策略失败，内存策略可能已部分清除 err:%+v", err)
+		return
 	}
-	// RemovePolicies 会原地压缩策略切片，不复制会漏删
-	old := append([][]string(nil), policy...)
-	if len(old) > 0 {
-		if _, err = Enforcer.Enforcer.RemovePolicies(old); err != nil {
-			g.Log().Errorf(ctx, "casbin 清理旧策略失败，内存策略可能已部分清除 err:%+v", err)
-			return gerror.Wrap(err, "清理 casbin 策略失败")
-		}
+	if len(rules) == 0 {
+		return
 	}
-	if len(rules) > 0 {
-		ok, addErr := Enforcer.Enforcer.AddPolicies(rules)
-		if addErr != nil || !ok {
-			if _, restoreErr := Enforcer.Enforcer.AddPolicies(old); restoreErr != nil {
-				g.Log().Errorf(ctx, "casbin 恢复旧策略失败 err:%+v", restoreErr)
-			}
-			if addErr != nil {
-				return gerror.Wrap(addErr, "加载 casbin 策略失败")
-			}
-			return gerror.New("加载 casbin 策略失败：规则未写入")
-		}
+	ok, addErr := Enforcer.Enforcer.AddPolicies(rules)
+	if addErr == nil && ok {
+		return
 	}
-	return
+	if _, restoreErr := Enforcer.Enforcer.AddPolicies(old); restoreErr != nil {
+		g.Log().Errorf(ctx, "casbin 恢复旧策略失败 err:%+v", restoreErr)
+	}
+	if addErr != nil {
+		return gerror.Wrap(addErr, "加载 casbin 策略失败")
+	}
+	return gerror.New("加载 casbin 策略失败：规则未写入")
 }

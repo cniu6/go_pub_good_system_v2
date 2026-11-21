@@ -89,28 +89,31 @@ type MqMsg struct {
 
 var (
 	ctx                   = gctx.GetInitCtx()
-	mqProducerInstanceMap map[string]MqProducer
-	mqConsumerInstanceMap map[string]MqConsumer
+	mqProducerInstanceMap = make(map[string]MqProducer)
+	mqConsumerInstanceMap = make(map[string]MqConsumer)
 	mutex                 sync.Mutex
+	configOnce            sync.Once
 	config                Config
 )
 
-func init() {
-	mqProducerInstanceMap = make(map[string]MqProducer)
-	mqConsumerInstanceMap = make(map[string]MqConsumer)
-	if err := g.Cfg().MustGet(ctx, "queue").Scan(&config); err != nil {
-		Logger().Warningf(ctx, "queue init err:%+v", err)
-	}
+// cfg 按需加载队列配置，包初始化不强依赖配置文件，测试等场景可无配置引用本包
+func cfg() *Config {
+	configOnce.Do(func() {
+		if err := g.Cfg().MustGet(ctx, "queue").Scan(&config); err != nil {
+			Logger().Warningf(ctx, "queue init err:%+v", err)
+		}
+	})
+	return &config
 }
 
 // InstanceConsumer 实例化消费者
 func InstanceConsumer() (mqClient MqConsumer, err error) {
-	return NewConsumer(config.GroupName)
+	return NewConsumer(cfg().GroupName)
 }
 
 // InstanceProducer 实例化生产者
 func InstanceProducer() (mqClient MqProducer, err error) {
-	return NewProducer(config.GroupName)
+	return NewProducer(cfg().GroupName)
 }
 
 // NewProducer 初始化生产者实例
@@ -124,25 +127,25 @@ func NewProducer(groupName string) (mqClient MqProducer, err error) {
 		return
 	}
 
-	switch config.Driver {
+	switch cfg().Driver {
 	case "rocketmq":
-		if len(config.Rocketmq.NameSrvAdders) == 0 {
+		if len(cfg().Rocketmq.NameSrvAdders) == 0 {
 			err = gerror.New("queue.rocketmq.nameSrvAdders is empty.")
 			return
 		}
 		mqClient, err = RegisterRocketProducer()
 	case "kafka":
-		if len(config.Kafka.Address) == 0 {
+		if len(cfg().Kafka.Address) == 0 {
 			err = gerror.New("queue kafka address is not support")
 			return
 		}
 		mqClient, err = RegisterKafkaProducer(KafkaConfig{
-			Brokers: config.Kafka.Address,
+			Brokers: cfg().Kafka.Address,
 			GroupID: groupName,
-			Version: config.Kafka.Version,
+			Version: cfg().Kafka.Version,
 		})
 	case "rabbitmq":
-		if config.Rabbitmq.Address == "" {
+		if cfg().Rabbitmq.Address == "" {
 			err = gerror.New("queue.rabbitmq.address is empty.")
 			return
 		}
@@ -150,15 +153,15 @@ func NewProducer(groupName string) (mqClient MqProducer, err error) {
 	case "redis":
 		if _, err = g.Redis().Do(ctx, "ping"); err == nil {
 			mqClient = RegisterRedisMqProducer(RedisOption{
-				Timeout: config.Redis.Timeout,
+				Timeout: cfg().Redis.Timeout,
 			}, groupName)
 		}
 
 	case "disk":
-		config.Disk.GroupName = groupName
-		mqClient, err = RegisterDiskMqProducer(config.Disk)
+		cfg().Disk.GroupName = groupName
+		mqClient, err = RegisterDiskMqProducer(cfg().Disk)
 	case "pgsql":
-		mqClient, err = RegisterPgsqlMqProducer(config.Pgsql)
+		mqClient, err = RegisterPgsqlMqProducer(cfg().Pgsql)
 	default:
 		err = gerror.New("queue driver is not support")
 	}
@@ -180,22 +183,22 @@ func NewConsumer(groupName string) (mqClient MqConsumer, err error) {
 		return
 	}
 
-	switch config.Driver {
+	switch cfg().Driver {
 	case "rocketmq":
-		if len(config.Rocketmq.NameSrvAdders) == 0 {
+		if len(cfg().Rocketmq.NameSrvAdders) == 0 {
 			err = gerror.New("queue.rocketmq.nameSrvAdders is empty.")
 			return
 		}
 		mqClient, err = RegisterRocketConsumer()
 	case "kafka":
-		if len(config.Kafka.Address) == 0 {
+		if len(cfg().Kafka.Address) == 0 {
 			err = gerror.New("queue kafka address is not support")
 			return
 		}
 
 		randTag := string(charset.RandomCreateBytes(6))
 		// 是否支持创建多个消费者
-		if !config.Kafka.MultiConsumer {
+		if !cfg().Kafka.MultiConsumer {
 			randTag = "001"
 		}
 
@@ -204,18 +207,18 @@ func NewConsumer(groupName string) (mqClient MqConsumer, err error) {
 		}
 
 		clientId := "hotgo-consumer-" + groupName
-		if config.Kafka.RandClient {
+		if cfg().Kafka.RandClient {
 			clientId += "-" + randTag
 		}
 
 		mqClient, err = RegisterKafkaMqConsumer(KafkaConfig{
-			Brokers:  config.Kafka.Address,
+			Brokers:  cfg().Kafka.Address,
 			GroupID:  groupName,
-			Version:  config.Kafka.Version,
+			Version:  cfg().Kafka.Version,
 			ClientId: clientId,
 		})
 	case "rabbitmq":
-		if config.Rabbitmq.Address == "" {
+		if cfg().Rabbitmq.Address == "" {
 			err = gerror.New("queue.rabbitmq.address is empty.")
 			return
 		}
@@ -223,14 +226,14 @@ func NewConsumer(groupName string) (mqClient MqConsumer, err error) {
 	case "redis":
 		if _, err = g.Redis().Do(ctx, "ping"); err == nil {
 			mqClient = RegisterRedisMqConsumer(RedisOption{
-				Timeout: config.Redis.Timeout,
+				Timeout: cfg().Redis.Timeout,
 			}, groupName)
 		}
 	case "disk":
-		config.Disk.GroupName = groupName
-		mqClient, err = RegisterDiskMqConsumer(config.Disk)
+		cfg().Disk.GroupName = groupName
+		mqClient, err = RegisterDiskMqConsumer(cfg().Disk)
 	case "pgsql":
-		mqClient, err = RegisterPgsqlMqConsumer(config.Pgsql)
+		mqClient, err = RegisterPgsqlMqConsumer(cfg().Pgsql)
 	default:
 		err = gerror.New("queue driver is not support")
 	}

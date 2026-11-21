@@ -8,12 +8,13 @@ package token
 import (
 	"context"
 	"fmt"
+	"strings"
+
 	"github.com/gogf/gf/v2/crypto/gmd5"
 	"github.com/gogf/gf/v2/errors/gerror"
 	"github.com/gogf/gf/v2/frame/g"
 	"github.com/gogf/gf/v2/net/ghttp"
 	"github.com/gogf/gf/v2/os/gtime"
-	"github.com/gogf/gf/v2/text/gstr"
 	"github.com/gogf/gf/v2/util/gconv"
 	"github.com/golang-jwt/jwt/v5"
 	"hotgo/internal/consts"
@@ -303,7 +304,7 @@ func GetAuthorization(r *ghttp.Request) string {
 	if authorization == "" {
 		return r.Get("authorization").String()
 	}
-	return gstr.Replace(authorization, "Bearer ", "")
+	return strings.TrimPrefix(authorization, "Bearer ")
 }
 
 // GetAuthKey 认证key
