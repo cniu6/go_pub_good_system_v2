@@ -34,6 +34,9 @@ func Stop() {
 	clientManager.closeSignal <- struct{}{}
 }
 
+// 默认不限单条消息大小，一帧就能把内存撑爆
+const maxMessageSize = 512 * 1024
+
 // WsPage ws入口
 func WsPage(r *ghttp.Request) {
 	upGrader := websocket.Upgrader{
@@ -47,8 +50,7 @@ func WsPage(r *ghttp.Request) {
 	if err != nil {
 		return
 	}
-	// 限制单条消息最大512KB，防止超大消息占用内存导致拒绝服务
-	conn.SetReadLimit(512 * 1024)
+	conn.SetReadLimit(maxMessageSize)
 	currentTime := uint64(gtime.Now().Unix())
 	client := NewClient(r, conn, currentTime)
 	go client.read()

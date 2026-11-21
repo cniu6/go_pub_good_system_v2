@@ -12,14 +12,15 @@ import (
 	"hotgo/internal/dao"
 	"net/http"
 	"strings"
+	"sync"
 
 	"github.com/casbin/casbin/v2"
 	"github.com/casbin/casbin/v2/model"
 	_ "github.com/gogf/gf/contrib/drivers/mysql/v2"
 	"github.com/gogf/gf/v2/container/gvar"
+	"github.com/gogf/gf/v2/errors/gerror"
 	"github.com/gogf/gf/v2/frame/g"
 	"github.com/gogf/gf/v2/os/gfile"
-	"github.com/gogf/gf/v2/os/gres"
 	"github.com/gogf/gf/v2/text/gstr"
 )
 
@@ -31,7 +32,11 @@ const (
 	ActionAll    = "GET|POST|PUT|DELETE|PATCH|OPTIONS|HEAD"
 )
 
-var Enforcer *casbin.Enforcer
+var (
+	Enforcer *casbin.SyncedEnforcer
+	// 刷新串行化，避免旧快照在并发刷新后覆盖新快照
+	refreshMu sync.Mutex
+)
 
 // InitEnforcer 初始化
 func InitEnforcer(ctx context.Context) {
@@ -47,14 +52,7 @@ func InitEnforcer(ctx context.Context) {
 
 	path := "config/casbin.conf"
 
-	// 优先从本地加载casbin.conf，如果不存在就从资源文件中找
 	modelContent := gfile.GetContents(path)
-	if len(modelContent) == 0 {
-		if !gres.IsEmpty() && gres.Contains(path) {
-			modelContent = string(gres.GetContent(path))
-		}
-	}
-
 	if len(modelContent) == 0 {
 		g.Log().Panicf(ctx, "casbin model file does not exist：%v", path)
 	}
@@ -64,11 +62,13 @@ func InitEnforcer(ctx context.Context) {
 		g.Log().Panicf(ctx, "casbin NewModelFromString err：%v", err)
 	}
 
-	Enforcer, err = casbin.NewEnforcer(m, a)
+	Enforcer, err = casbin.NewSyncedEnforcer(m, a)
 	if err != nil {
-		g.Log().Panicf(ctx, "casbin NewEnforcer err：%v", err)
+		g.Log().Panicf(ctx, "casbin NewSyncedEnforcer err：%v", err)
 	}
-	loadPermissions(ctx)
+	if err = Refresh(ctx); err != nil {
+		g.Log().Fatalf(ctx, "casbin Refresh err:%v", err)
+	}
 }
 
 // GetDbLink 获取数据库链接
@@ -91,8 +91,7 @@ func getDbLink(ctx context.Context) *gvar.Var {
 
 }
 
-// loadRules 从数据库加载权限规则，供初始化和刷新使用
-func loadRules(ctx context.Context) (rules [][]string, err error) {
+func buildRules(ctx context.Context) (rules [][]string, err error) {
 	type Policy struct {
 		Key         string `json:"key"`
 		Permissions string `json:"permissions"`
@@ -112,63 +111,87 @@ func loadRules(ctx context.Context) (rules [][]string, err error) {
 		WhereNot(q("r", dao.AdminRole.Columns().Key), consts.SuperRoleKey).
 		Scan(&polices)
 	if err != nil {
-		return nil, err
+		return nil, gerror.Wrap(err, "查询角色权限失败")
 	}
 
+	// 同一角色经不同菜单拿到相同权限时只留一条，重复策略会让 AddPolicies 返回 false
+	seen := make(map[string]struct{}, len(polices))
 	for _, policy := range polices {
-		if strings.Contains(policy.Permissions, ",") {
-			lst := strings.Split(policy.Permissions, ",")
-			for _, permissions := range lst {
-				rules = append(rules, []string{policy.Key, permissions, ActionAll})
+		for _, permissions := range strings.Split(policy.Permissions, ",") {
+			permissions = strings.TrimSpace(permissions)
+			if permissions == "" {
+				continue
 			}
-		} else {
-			rules = append(rules, []string{policy.Key, policy.Permissions, ActionAll})
+			key := policy.Key + "\x00" + permissions
+			if _, ok := seen[key]; ok {
+				continue
+			}
+			seen[key] = struct{}{}
+			rules = append(rules, []string{policy.Key, permissions, ActionAll})
 		}
 	}
-	return
-}
-
-func loadPermissions(ctx context.Context) {
-	rules, err := loadRules(ctx)
-	if err != nil {
-		g.Log().Fatalf(ctx, "loadPermissions Scan err:%v", err)
-		return
-	}
-
-	if _, err = Enforcer.AddPolicies(rules); err != nil {
-		g.Log().Fatalf(ctx, "loadPermissions AddPolicies err:%v", err)
-		return
-	}
+	return rules, nil
 }
 
 func Clear(ctx context.Context) (err error) {
-	policy, err := Enforcer.GetPolicy()
-	if err != nil {
-		g.Log().Warningf(ctx, "Enforcer RemovePolicies err:%+v", err)
-		return
-	}
-	_, err = Enforcer.RemovePolicies(policy)
-	if err != nil {
-		g.Log().Warningf(ctx, "Enforcer RemovePolicies err:%+v", err)
-		return
-	}
+	refreshMu.Lock()
+	defer refreshMu.Unlock()
 
-	// 检查是否清理干净
-	if len(policy) > 0 {
-		return Clear(ctx)
+	lock := Enforcer.GetLock()
+	lock.Lock()
+	defer lock.Unlock()
+
+	policy, err := Enforcer.Enforcer.GetPolicy()
+	if err != nil {
+		return gerror.Wrap(err, "获取 casbin 策略失败")
+	}
+	if len(policy) == 0 {
+		return
+	}
+	// RemovePolicies 会原地压缩策略切片，不复制会漏删
+	if _, err = Enforcer.Enforcer.RemovePolicies(append([][]string(nil), policy...)); err != nil {
+		return gerror.Wrap(err, "清理 casbin 策略失败")
 	}
 	return
 }
 
-// Refresh 刷新权限策略。先加载新规则再替换，加载失败时保留原有策略，避免权限被清空
+// 查库不持 Enforcer 锁，避免阻塞鉴权
 func Refresh(ctx context.Context) (err error) {
-	rules, err := loadRules(ctx)
+	refreshMu.Lock()
+	defer refreshMu.Unlock()
+
+	rules, err := buildRules(ctx)
 	if err != nil {
-		return
+		return err
 	}
-	if err = Clear(ctx); err != nil {
-		return
+
+	lock := Enforcer.GetLock()
+	lock.Lock()
+	defer lock.Unlock()
+
+	policy, err := Enforcer.Enforcer.GetPolicy()
+	if err != nil {
+		return gerror.Wrap(err, "获取 casbin 策略失败")
 	}
-	_, err = Enforcer.AddPolicies(rules)
+	// RemovePolicies 会原地压缩策略切片，不复制会漏删
+	old := append([][]string(nil), policy...)
+	if len(old) > 0 {
+		if _, err = Enforcer.Enforcer.RemovePolicies(old); err != nil {
+			g.Log().Errorf(ctx, "casbin 清理旧策略失败，内存策略可能已部分清除 err:%+v", err)
+			return gerror.Wrap(err, "清理 casbin 策略失败")
+		}
+	}
+	if len(rules) > 0 {
+		ok, addErr := Enforcer.Enforcer.AddPolicies(rules)
+		if addErr != nil || !ok {
+			if _, restoreErr := Enforcer.Enforcer.AddPolicies(old); restoreErr != nil {
+				g.Log().Errorf(ctx, "casbin 恢复旧策略失败 err:%+v", restoreErr)
+			}
+			if addErr != nil {
+				return gerror.Wrap(addErr, "加载 casbin 策略失败")
+			}
+			return gerror.New("加载 casbin 策略失败：规则未写入")
+		}
+	}
 	return
 }

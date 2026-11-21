@@ -54,24 +54,23 @@ func (s *sAdminMenu) Delete(ctx context.Context, in *adminin.MenuDeleteInp) (err
 		return gerror.New("请先删除该菜单下的所有菜单！")
 	}
 
-	err = g.DB().Transaction(ctx, func(ctx context.Context, tx gdb.TX) (err error) {
-		// 清理角色与菜单的绑定，避免残留孤儿权限数据
+	err = g.DB().Transaction(ctx, func(ctx context.Context, tx gdb.TX) error {
 		if _, err = dao.AdminRoleMenu.Ctx(ctx).Where(dao.AdminRoleMenu.Columns().MenuId, in.Id).Delete(); err != nil {
-			err = gerror.Wrap(err, consts.ErrorORM)
-			return
+			return gerror.Wrap(err, consts.ErrorORM)
 		}
 		if _, err = dao.AdminMenu.Ctx(ctx).Where(dao.AdminMenu.Columns().Id, in.Id).Delete(); err != nil {
-			err = gerror.Wrap(err, consts.ErrorORM)
-			return
+			return gerror.Wrap(err, consts.ErrorORM)
 		}
-		return
+		return nil
 	})
 	if err != nil {
 		return
 	}
-
-	// 菜单删除后同步刷新权限策略，避免已删除菜单的权限继续生效
-	return casbin.Refresh(ctx)
+	// 事务提交后再刷新，事务内查库读不到未提交的删除
+	if err = casbin.Refresh(ctx); err != nil {
+		return gerror.Wrap(err, "数据已删除，但权限刷新失败，请联系管理员")
+	}
+	return
 }
 
 // VerifyUnique 验证菜单唯一属性
@@ -143,9 +142,11 @@ func (s *sAdminMenu) Edit(ctx context.Context, in *adminin.MenuEditInp) (err err
 	if err != nil {
 		return
 	}
-
-	// 事务提交后再刷新权限，确保加载的是已提交的菜单数据
-	return casbin.Refresh(ctx)
+	// 事务提交后再刷新，事务内查库读不到未提交的修改
+	if err = casbin.Refresh(ctx); err != nil {
+		return gerror.Wrap(err, "数据已保存，但权限刷新失败，请稍后重试保存或联系管理员")
+	}
+	return
 }
 
 // List 获取菜单列表
@@ -267,8 +268,8 @@ func (s *sAdminMenu) LoginPermissions(ctx context.Context, memberId int64) (list
 	var (
 		allPermissions []*Permissions
 		mod            = dao.AdminMenu.Ctx(ctx).Fields(dao.AdminMenu.Columns().Permissions).
-				Where(dao.AdminMenu.Columns().Status, consts.StatusEnabled).
-				WhereNot(dao.AdminMenu.Columns().Permissions, "")
+			Where(dao.AdminMenu.Columns().Status, consts.StatusEnabled).
+			WhereNot(dao.AdminMenu.Columns().Permissions, "")
 	)
 
 	// 非超管验证允许的菜单列表

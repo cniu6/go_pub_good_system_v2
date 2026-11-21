@@ -25,16 +25,6 @@ type MqConsumer interface {
 	ListenReceiveMsgDo(topic string, receiveDo func(mqMsg MqMsg) error) (err error)
 }
 
-// safeReceiveDo 包装消费回调，将panic转为error返回，避免单条消息处理异常导致进程退出
-func safeReceiveDo(receiveDo func(mqMsg MqMsg) error, mqMsg MqMsg) (err error) {
-	defer func() {
-		if r := recover(); r != nil {
-			err = gerror.Newf("receiveDo panic: %v", r)
-		}
-	}()
-	return receiveDo(mqMsg)
-}
-
 const (
 	_ = iota
 	SendMsg
