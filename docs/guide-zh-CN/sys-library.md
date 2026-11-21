@@ -14,7 +14,7 @@
 
 > 系统默认的缓存驱动为file，目前已支持：memory|redis|file等多种驱动。请自行选择适合你的驱动使用。
 
-- 配置文件：server/manifest/config/config.yaml
+- 配置文件：server/config/config.yaml
 
 ```yaml
 #缓存

@@ -27,8 +27,8 @@ system:
   i18n:
     switch: true                                      # 国际化开关，可选：false|true，默认为true
     defaultLanguage: "zh-CN"                          # 默认使用语言，可选：zh-CN|zh-TW|en，默认为zh-CN
-  # 插件资源目录，用于静态文件和模版文件的路径，默认为resource
-  addonsResourcePath: "resource"
+  # 插件资源目录，用于静态文件和模版文件的路径，默认为config
+  addonsResourcePath: "config"
 
 
 # 统一默认日志配置
@@ -48,7 +48,7 @@ server:
   address: ":8000"                            # 本地监听地址。默认":8000"，多个地址以","号分隔。例如："192.168.2.3:8000,10.0.3.10:8001"
   openapiPath: "/api.json"                    # OpenAPI接口文档地址
   swaggerPath: "/swagger"                     # 内置SwaggerUI展示地址
-  serverRoot: "resource/public"               # 静态文件服务的目录根路径，配置时自动开启静态文件服务。
+  serverRoot: "config/public"               # 静态文件服务的目录根路径，配置时自动开启静态文件服务。
   DumpRouterMap: false                        # 是否在Server启动时打印所有的路由列表。
   logPath: "logs/server"                      # 服务日志保存路径
   ErrorStack: true                            # 当Server捕获到异常时是否记录堆栈信息到日志中。默认为true
@@ -116,7 +116,7 @@ logger:
 
 # Viewer. 配置参考：https://goframe.org/pages/viewpage.action?pageId=1114335
 viewer:
-  paths: "resource/template"
+  paths: "config/template"
   defaultFile: "index.html"
   delimiters: [ "@{", "}" ]
   homeLayout: "home/index.html"
@@ -176,7 +176,7 @@ router:
 # 缓存驱动
 cache:
   adapter: "file"                    # 缓存驱动方式，支持：memory|redis|file|pgsql，不填默认memory
-  fileDir: "./storage/cache"         # 文件缓存路径，adapter=file时必填
+  fileDir: "./config/storage/cache"         # 文件缓存路径，adapter=file时必填
 
 
 # 登录令牌
@@ -198,7 +198,7 @@ queue:
   groupName: "hotgo"                                  # mq群组名称
   # 磁盘队列
   disk:
-    path: "./storage/diskqueue"                       # 数据存放路径
+    path: "./config/storage/diskqueue"                       # 数据存放路径
     batchSize: 100                                    # 每100条消息同步一次，batchSize和batchTime满足其一就会同步一次
     batchTime: 1                                      # 每1秒消息同步一次
     segmentSize: 10485760                             # 每个topic分片数据文件最大字节，默认10M
@@ -274,13 +274,13 @@ hggen:
         - group: "default"                                              # 分组名称
           isAddon: false                                                # 是否为插件模板 false｜true
           masterPackage: "sys"                                          # 主包名称，需和controllerPath、logicPath、inputPath保持关联
-          templatePath: "./resource/generate/default/curd"              # 模板路径
+          templatePath: "./config/generate/default/curd"              # 模板路径
           apiPath: "./api/admin"                                        # goApi生成路径
           controllerPath: "./internal/controller/admin/sys"             # 控制器生成路径
           logicPath: "./internal/logic/sys"                             # 主要业务生成路径
           inputPath: "./internal/model/input/sysin"                     # 表单过滤器生成路径
           routerPath: "./internal/router/genrouter"                     # 生成路由表路径
-          sqlPath: "./storage/data/generate"                            # 生成sql语句路径
+          sqlPath: "./config/storage/data/generate"                            # 生成sql语句路径
           webApiPath: "../web/src/api"                                  # webApi生成路径
           webViewsPath: "../web/src/views"                              # web页面生成路径
 
@@ -288,13 +288,13 @@ hggen:
         - group: "addon"                                                # 分组名称
           isAddon: true                                                 # 是否为插件模板 false｜true
           masterPackage: "sys"                                          # 主包名称，需和controllerPath、logicPath、inputPath保持关联
-          templatePath: "./resource/generate/default/curd"              # 模板路径
+          templatePath: "./config/generate/default/curd"              # 模板路径
           apiPath: "./addons/{$name}/api/admin"                         # goApi生成路径
           controllerPath: "./addons/{$name}/controller/admin/sys"       # 控制器生成路径
           logicPath: "./addons/{$name}/logic/sys"                       # 主要业务生成路径
           inputPath: "./addons/{$name}/model/input/sysin"               # 表单过滤器生成路径
           routerPath: "./addons/{$name}/router/genrouter"               # 生成路由表路径
-          sqlPath: "./storage/data/generate/addons"                     # 生成sql语句路径
+          sqlPath: "./config/storage/data/generate/addons"                     # 生成sql语句路径
           webApiPath: "../web/src/api/addons/{$name}"                   # webApi生成路径
           webViewsPath: "../web/src/views/addons/{$name}"               # web页面生成路径
 
@@ -302,16 +302,16 @@ hggen:
     queue:
       templates:
         - group: "default"
-          templatePath: "./resource/generate/default/queue"
+          templatePath: "./config/generate/default/queue"
 
     # 定时任务模板
     cron:
       templates:
         - group: "default"
-          templatePath: "./resource/generate/default/cron"
+          templatePath: "./config/generate/default/cron"
 
   # 生成插件模块，通过后台创建新插件时使用的模板，允许自定义，可以参考default模板进行改造
   addon:
-    srcPath: "./resource/generate/default/addon"                    # 生成模板路径
+    srcPath: "./config/generate/default/addon"                    # 生成模板路径
     webApiPath: "../web/src/api/addons/{$name}"                     # webApi生成路径
     webViewsPath: "../web/src/views/addons/{$name}"                 # web页面生成路径

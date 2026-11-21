@@ -25,7 +25,7 @@
 
 ### 生成模板配置
 
-- 配置路径：server/manifest/config/config.yaml
+- 配置路径：server/config/config.yaml
 ```yaml
 # 生成代码
 hggen:
@@ -42,7 +42,7 @@ hggen:
         - group: "default"                                              # 分组名称
           isAddon: false                                                # 是否为插件模板 false｜true
           masterPackage: "sys"                                          # 主包名称，需和controllerPath、logicPath、inputPath保持关联
-          templatePath: "./resource/generate/default/curd"              # 模板路径
+          templatePath: "./config/generate/default/curd"              # 模板路径
           apiPath: "./api/admin"                                        # goApi生成路径
           controllerPath: "./internal/controller/admin/sys"             # 控制器生成路径
           logicPath: "./internal/logic/sys"                             # 主要业务生成路径
@@ -56,7 +56,7 @@ hggen:
         - group: "addon"                                                # 分组名称
           isAddon: true                                                 # 是否为插件模板 false｜true
           masterPackage: "sys"                                          # 主包名称，需和controllerPath、logicPath、inputPath保持关联
-          templatePath: "./resource/generate/default/curd"              # 模板路径
+          templatePath: "./config/generate/default/curd"              # 模板路径
           apiPath: "./addons/{$name}/api/admin"                         # goApi生成路径
           controllerPath: "./addons/{$name}/controller/admin/sys"       # 控制器生成路径
           logicPath: "./addons/{$name}/logic/sys"                       # 主要业务生成路径
@@ -70,17 +70,17 @@ hggen:
     queue:
       templates:
         - group: "default"
-          templatePath: "./resource/generate/default/queue"
+          templatePath: "./config/generate/default/queue"
 
     # 定时任务模板
     cron:
       templates:
         - group: "default"
-          templatePath: "./resource/generate/default/cron"
+          templatePath: "./config/generate/default/cron"
 
   # 生成插件模块，通过后台创建新插件时使用的模板，允许自定义，可以参考default模板进行改造
   addon:
-    srcPath: "./resource/generate/default/addon"                    # 生成模板路径
+    srcPath: "./config/generate/default/addon"                    # 生成模板路径
     webApiPath: "../web/src/api/addons/{$name}"                     # webApi生成路径
     webViewsPath: "../web/src/views/addons/{$name}"                 # web页面生成路径
 ```
@@ -89,7 +89,7 @@ hggen:
 
 - hotgo在生成dao、service配置时，默认了和gf官方一致的配置方式和代码生成规则。所以无论你是通过hotgo亦或gf命令生成，最终代码格式完全一致，遵循一致的代码规范。
 
-- 配置路径：[server/hack/config.yaml](../../server/hack/config.yaml)
+- 配置路径：[server/config/hack/config.yaml](../../server/config/hack/config.yaml)
 
 ```yaml
 gfcli:
@@ -263,7 +263,7 @@ INSERT INTO `hg_test_table` (`id`, `category_id`, `title`, `description`, `conte
 
 - 假设我们要增加一个库名为`hotgo2`、分组为`default2`的数据库，并要为其生成代码
 
-1. 配置[server/hack/config.yaml](../../server/hack/config.yaml) 如下：
+1. 配置[server/config/hack/config.yaml](../../server/config/hack/config.yaml) 如下：
 ```yaml
   gen:
     dao:
@@ -288,7 +288,7 @@ INSERT INTO `hg_test_table` (`id`, `category_id`, `title`, `description`, `conte
         clear: false
 ```
 
-2. 配置`server/manifest/config/config.yaml`,
+2. 配置`server/config/config.yaml`,
 
 `database`配置如下：
 ```yaml
@@ -325,7 +325,7 @@ hggen:
 
 > 系统内置了两组CURD生成模板，请参考[生成模板配置](sys-code.md#生成模板配置)。default：是默认的生成到主模块下；addon：是默认生成到指定的插件下
 
-- HotGo允许你新建新的模板分组来满足你的需求，模板可根据现有模板基础拷贝一份出来做改造，默认模板目录：[server/resource/generate/default](../../server/resource/generate/default)
+- HotGo允许你新建新的模板分组来满足你的需求，模板可根据现有模板基础拷贝一份出来做改造，默认模板目录：[server/config/generate/default](../../server/config/generate/default)
 
 
 

@@ -5,11 +5,9 @@ FROM loads/alpine:3.8
 ###############################################################################
 
 ENV WORKDIR                 /app
-ADD hack                $WORKDIR/hack/
-ADD manifest/config                $WORKDIR/manifest/config/
-ADD resource                $WORKDIR/resource/
-ADD ./temp/linux_amd64/hotgo $WORKDIR/hotgo
-ADD ./manifest/docker/entrypoint.sh $WORKDIR/entrypoint.sh
+ADD ./server/config            $WORKDIR/config/
+ADD ./build/hotgo              $WORKDIR/hotgo
+ADD ./deploy/docker/entrypoint.sh $WORKDIR/entrypoint.sh
 RUN chmod +x $WORKDIR/hotgo
 RUN chmod +x $WORKDIR/entrypoint.sh
 

@@ -35,6 +35,9 @@ func Init(ctx context.Context) {
 	// 设置gf运行模式
 	SetGFMode(ctx)
 
+	// 统一资源目录到 config/ 下
+	g.I18n().SetPath("config/i18n")
+
 	// 设置服务日志处理
 	glog.SetDefaultHandler(LoggingServeLogHandler)
 

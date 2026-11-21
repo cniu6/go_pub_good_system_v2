@@ -19,7 +19,7 @@
 
 1. /server/addons/hgexample/                   # 插件模块目录
 2. /server/addons/modules/hgexample.go         # 隐式注册插件文件
-3. /server/resource/addons/hgexample           # 静态资源和页面模板目录，属于扩展功能选项，勾选对应选项后才会生成
+3. /server/config/addons/hgexample           # 静态资源和页面模板目录，属于扩展功能选项，勾选对应选项后才会生成
 4. /web/src/api/addons/hgexample               # webApi目录
 5. /web/src/views/addons/hgexample             # web页面目录
 
@@ -189,7 +189,7 @@ func (s *sSysAddonsConfig) UpdateConfigByGroup(ctx context.Context, in sysin.Upd
 ```
 
 - 对应控制器路径：`server/addons/hgexample/controller/home/index.go`
-- 对应模板路径：`server/addons/hgexample/resource/public/template`
+- 对应模板路径：`server/addons/hgexample/config/public/template`
 
 #### 静态资源插件访问路径
 
@@ -198,7 +198,7 @@ func (s *sSysAddonsConfig) UpdateConfigByGroup(ctx context.Context, in sysin.Upd
 如：127.0.0.1:8000/addons/hgexample/default
 ```
 
-- 对应资源路径：`server/addons/hgexample/resource/public`
+- 对应资源路径：`server/addons/hgexample/config/public`
 
 
 #### Websocket插件访问路径

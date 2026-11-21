@@ -103,7 +103,7 @@ func WhoisLocation(ctx context.Context, ip string, retry ...int64) (*IpLocationD
 
 // Cz88Find 通过Cz88的IP库查询IP归属地
 func Cz88Find(ctx context.Context, ip string) (*IpLocationData, error) {
-	loc, err := iploc.OpenWithoutIndexes("./resource/ip/qqwry-utf8.dat")
+	loc, err := iploc.OpenWithoutIndexes("./config/ip/qqwry-utf8.dat")
 	if err != nil {
 		return nil, fmt.Errorf("%v for help, please go to: https://github.com/kayon/iploc", err.Error())
 	}

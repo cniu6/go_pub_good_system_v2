@@ -444,7 +444,7 @@ import _ "hotgo/addons/<addonName>"
 - [ ] `web/src/views/addons/<addonName>/index.vue` — 列表页
 - [ ] `web/src/views/addons/<addonName>/edit.vue` — 编辑页
 
-参考实现：`server/addons/hgexample/`（完整插件示例）、`server/resource/generate/default/addon/`（生成模板）
+参考实现：`server/addons/hgexample/`（完整插件示例）、`server/config/generate/default/addon/`（生成模板）
 
 ---
 
@@ -614,8 +614,8 @@ disabled: !hasPermission(['/xxxModule/switch'])
 | `server/addons/hgexample/logic/sys/config.go` | 插件调用主模块服务标准写法 |
 
 代码生成模板：
-- 主模块 CRUD：`server/resource/generate/default/curd/`
-- 插件脚手架：`server/resource/generate/default/addon/`
+- 主模块 CRUD：`server/config/generate/default/curd/`
+- 插件脚手架：`server/config/generate/default/addon/`
 
 以上模板可参考逻辑，**禁止直接修改模板文件**。
 

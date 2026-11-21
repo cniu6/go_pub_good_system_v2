@@ -26,7 +26,7 @@ func delayLock(path string) *sync.Mutex {
 // delayFilePath 延迟消息文件路径。
 func delayFilePath(cfg *disk.Config, topic string) string {
 	group := "default"
-	base := "storage/diskqueue"
+	base := "config/storage/diskqueue"
 	if cfg != nil {
 		if cfg.GroupName != "" {
 			group = cfg.GroupName
@@ -41,7 +41,7 @@ func delayFilePath(cfg *disk.Config, topic string) string {
 // deadFilePath 死信文件路径。
 func deadFilePath(cfg *disk.Config, topic string) string {
 	group := "default"
-	base := "storage/diskqueue"
+	base := "config/storage/diskqueue"
 	if cfg != nil {
 		if cfg.GroupName != "" {
 			group = cfg.GroupName

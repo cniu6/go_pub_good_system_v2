@@ -45,7 +45,7 @@ func InitEnforcer(ctx context.Context) {
 		return
 	}
 
-	path := "manifest/config/casbin.conf"
+	path := "config/casbin.conf"
 
 	// 优先从本地加载casbin.conf，如果不存在就从资源文件中找
 	modelContent := gfile.GetContents(path)

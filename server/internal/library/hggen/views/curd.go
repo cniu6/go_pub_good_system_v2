@@ -419,13 +419,13 @@ func (l *gCurd) DoBuild(ctx context.Context, in *CurdBuildInput) (err error) {
 
 	db, err := g.DB().Open(ParseDBConfigNodeLink(&gdb.ConfigNode{Link: in.PreviewIn.DaoConfig.Link}))
 	if err != nil {
-		err = gerror.Newf("连接数据库失败，请检查配置文件[server/hack/config.yaml]数据库配置是否正确！err:%v", err.Error())
+		err = gerror.Newf("连接数据库失败，请检查配置文件[server/config/hack/config.yaml]数据库配置是否正确！err:%v", err.Error())
 		return err
 	}
 
 	defer db.Close()
 	if err = db.Ping(); err != nil {
-		err = gerror.Newf("数据库访问异常，请检查配置文件[server/hack/config.yaml]数据库配置是否正确！err:%v", err.Error())
+		err = gerror.Newf("数据库访问异常，请检查配置文件[server/config/hack/config.yaml]数据库配置是否正确！err:%v", err.Error())
 		return
 	}
 

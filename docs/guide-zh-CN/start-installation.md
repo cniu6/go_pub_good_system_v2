@@ -27,8 +27,8 @@ git clone https://github.com/bufanyun/hotgo.git && cd hotgo
 
 1、服务端：
 - 项目数据库文件 `storage/data/hotgo.sql` 创建数据库并导入
-- 将配置文件 `manifest/config/config.example.yaml` 复制后改为`manifest/config/config.yaml`
-- 将`manifest/config/config.yaml`中的`database.default.link`数据库配置改为你自己的：
+- 将配置文件 `config/config.example.yaml` 复制后改为`config/config.yaml`
+- 将`config/config.yaml`中的`database.default.link`数据库配置改为你自己的：
 ```yaml
 # Database. 配置参考：https://goframe.org/pages/viewpage.action?pageId=1114245
 database:
@@ -43,7 +43,7 @@ database:
     Prefix: "hg_"
 ```
 
-- 将`hack/config.yaml`中的`gfcli.gen.dao[0].link`数据库配置改为你自己的：
+- 将`config/hack/config.yaml`中的`gfcli.gen.dao[0].link`数据库配置改为你自己的：
 ```yaml
 gfcli:
   gen:

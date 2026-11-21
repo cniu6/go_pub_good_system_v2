@@ -10,7 +10,7 @@
 
 ### 编译配置
 
-- 配置文件：server/hack/config.yaml，以下是默认配置
+- 配置文件：server/config/hack/config.yaml，以下是默认配置
 ```yaml
 gfcli:
   build:
@@ -39,10 +39,10 @@ cd server &&  make build
 2、 按步骤手动编译
 ```shell
 cd server                                             # 切换到服务端目录下
-rm -rf ./resource/public/admin/                       # 删除之前的web资源
-mkdir ./resource/public/admin/                        # 重新创建web资源存放目录，除首次编译后续可以跳过执行此步骤
+rm -rf ./config/public/admin/                       # 删除之前的web资源
+mkdir ./config/public/admin/                        # 重新创建web资源存放目录，除首次编译后续可以跳过执行此步骤
 cd ../web && pnpm run build                               # 切换到web项目下，编译web项目
-\cp -rf ./dist/*  ../server/resource/public/admin/    # 将编译好的web资源复制到server对应的资源存放路径下
+\cp -rf ./dist/*  ../server/config/public/admin/    # 将编译好的web资源复制到server对应的资源存放路径下
 cd ../server                                          # 切换回服务端目录下
 echo "y" | gf build                                   # 编译hotgo服务端
 
@@ -53,20 +53,20 @@ echo "y" | gf build                                   # 编译hotgo服务端
 ```shell
 # 编译服务端
 cd server                                        # 切换到服务端目录下
-rm -rf ./resource/public/admin/                  # 删除之前的web资源，如果开发环境没有这个目录可以忽略此步骤
+rm -rf ./config/public/admin/                  # 删除之前的web资源，如果开发环境没有这个目录可以忽略此步骤
 echo "y" | gf build                              # 编译hotgo服务端
 
 # 编译web端
 cd web                                           
 pnpm run build 或 npm run build
 
-# web端编译完成后，将web/dist/*中的文件上传到`server`端线上运行目录：/resource/public/admin即可
+# web端编译完成后，将web/dist/*中的文件上传到`server`端线上运行目录：/config/public/admin即可
 # 至此，web端和server端都可以独立覆盖更新
 ```
 
 
 ### 修改生产配置文件
-- 配置文件：server/manifest/config/config.yaml
+- 配置文件：server/config/config.yaml
 > 如关闭debug、mode设为生产环境、修改数据库地址、缓存驱动、队列驱动、日志路径等
 
 

@@ -20,8 +20,8 @@ func GetResourcePath(ctx context.Context) string {
 	}
 	basePath := g.Cfg().MustGet(ctx, "system.addonsResourcePath").String()
 	if basePath == "" {
-		g.Log().Warning(ctx, "addons GetResourcePath not config found:'system.addonsResourcePath', use default values:'resource'")
-		basePath = "resource"
+		g.Log().Warning(ctx, "addons GetResourcePath not config found:'system.addonsResourcePath', use default values:'config'")
+		basePath = "config"
 	}
 
 	cacheResourcePath = basePath
@@ -34,16 +34,16 @@ func GetModulePath(name string) string {
 }
 
 // ViewPath 默认的插件模板路径
-// 模板路径：resource/addons/插件模块名称/template
-// 例如：resource/addons/hgexample/template
+// 模板路径：config/addons/插件模块名称/template
+// 例如：config/addons/hgexample/template
 // 如果你不喜欢现在的风格，可以自行调整
 func ViewPath(name, basePath string) string {
 	return basePath + "/" + consts.AddonsDir + "/" + name + "/template"
 }
 
 // StaticPath 默认的插件静态路映射关系
-// 静态资源路径：resource/public/addons/插件模块名称/public
-// 例如访问：http://127.0.0.1:8000/addons/hgexample/default 则指向文件-> resource/addons/hgexample/public/default
+// 静态资源路径：config/public/addons/插件模块名称/public
+// 例如访问：http://127.0.0.1:8000/addons/hgexample/default 则指向文件-> config/addons/hgexample/public/default
 // 如果你不喜欢现在的风格，可以自行调整
 func StaticPath(name, basePath string) (string, string) {
 	return "/" + consts.AddonsDir + "/" + name, basePath + "/" + consts.AddonsDir + "/" + name + "/public"

@@ -59,6 +59,14 @@ export function getEnvConfig(match = 'VITE_GLOB_', confFiles = ['.env', '.env.pr
       Reflect.deleteProperty(envConfig, key);
     }
   });
+
+  // 真实环境变量优先级高于 .env 文件（与 vite loadEnv 行为一致）
+  const reg = new RegExp(`^(${match})`);
+  Object.keys(process.env).forEach((key) => {
+    if (reg.test(key)) {
+      envConfig[key] = process.env[key];
+    }
+  });
   return envConfig;
 }
 

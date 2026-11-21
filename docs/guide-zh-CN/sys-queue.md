@@ -11,7 +11,7 @@
 > 系统默认的队列驱动为disk(磁盘队列)，目前已支持：disk、redis、rocketmq、kafka等多种驱动。请自行选择适合你的驱动使用。
 
 ### 配置文件
-- 配置文件：server/manifest/config/config.yaml
+- 配置文件：server/config/config.yaml
 
 ```yaml
 # 消息队列

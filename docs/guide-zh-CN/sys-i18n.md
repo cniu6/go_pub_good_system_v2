@@ -15,7 +15,7 @@
 
 ### 配置文件
 
-国际化配置位于 `server/manifest/config/config.yaml` 文件中：
+国际化配置位于 `server/config/config.yaml` 文件中：
 
 ```yaml
 # hotgo系统配置

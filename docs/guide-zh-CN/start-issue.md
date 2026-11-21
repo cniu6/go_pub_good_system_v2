@@ -32,7 +32,7 @@
 
 > 报错信息：panic: possible config files "config" or "config.toml/yaml/yml/json/ini/xml/properties" not found in resource manager or following system searching paths:
 
-系统没有找到配置文件，将配置文件 `manifest/config/config.yaml.bak` 复制后改为`manifest/config/config.yaml`
+系统没有找到配置文件，将配置文件 `config/config.yaml.bak` 复制后改为`config/config.yaml`
 
 
 #### 2、net.DialTimeout failed with network
@@ -45,10 +45,10 @@
 详细请参考 - [系统安装](start-installation.md)
 
 
-#### 3、cannot find "hack/config.yaml" in following paths:
-> 报错信息：get cli configuration file:hack/config.yaml, err:cannot find "hack/config.yaml" in following paths:
+#### 3、cannot find "config/hack/config.yaml" in following paths:
+> 报错信息：get cli configuration file:hack/config.yaml, err:cannot find "config/hack/config.yaml" in following paths:
 
-系统运行目录下配置hack/config.yaml文件。如果是生产环境运行，并且不需要开发工具相关功能，可以将`manifest/config/config.yaml`配置文件中的`system.mode`值改为`product`，这样启动时不会加载开发工具相关功能
+系统运行目录下配置hack/config.yaml文件。如果是生产环境运行，并且不需要开发工具相关功能，可以将`config/config.yaml`配置文件中的`system.mode`值改为`product`，这样启动时不会加载开发工具相关功能
 
 #### 4、非超管角色提示：你没有访问权限！
 ![1.4.0.png](./images/issue/1.4.0.png)

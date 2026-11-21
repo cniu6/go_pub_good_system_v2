@@ -16,7 +16,7 @@ import (
 )
 
 const (
-	cliFolderName    = `hack/config.yaml`
+	cliFolderName    = `config/hack/config.yaml`
 	RequiredErrorTag = `the cli configuration file must be configured %s`
 )
 
@@ -25,7 +25,7 @@ var (
 	daoConfig     []interface{}
 	serviceConfig g.Map
 
-	// 生成service默认参数，请不要直接修改以下配置，如需调整请到/hack/config.yaml，可参考：https://goframe.org/pages/viewpage.action?pageId=49770772
+	// 生成service默认参数，请不要直接修改以下配置，如需调整请到/config/hack/config.yaml，可参考：https://goframe.org/pages/viewpage.action?pageId=49770772
 	defaultGenServiceInput = genservice.CGenServiceInput{
 		SrcFolder:       "internal/logic",
 		DstFolder:       "internal/service",
@@ -34,7 +34,7 @@ var (
 		Clear:           false,
 	}
 
-	// 生成dao默认参数，请不要直接修改以下配置，如需调整请到/hack/config.yaml，可参考：https://goframe.org/pages/viewpage.action?pageId=3673173
+	// 生成dao默认参数，请不要直接修改以下配置，如需调整请到/config/hack/config.yaml，可参考：https://goframe.org/pages/viewpage.action?pageId=3673173
 	defaultGenDaoInput = gendao.CGenDaoInput{
 		Path:           "internal",
 		Group:          "default",
