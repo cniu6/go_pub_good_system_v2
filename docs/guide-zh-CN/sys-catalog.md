@@ -20,7 +20,6 @@
 │   |   ├── logic
 │   |   ├── model
 │   |   ├── queues
-│   |   ├── resource
 │   |   ├── router
 │   |   ├── service
 │   |   ├── main.go
@@ -30,7 +29,17 @@
 │   ├── api           
 │   ├── home          
 │   ├── websocket     
-├── hack
+├── config             # 统一资源与配置目录（除 logs 外所有运行时依赖都在这）
+│   ├── config.example.yaml  # 配置示例，复制为 config.yaml 后修改
+│   ├── casbin.conf    # casbin 权限模型
+│   ├── i18n           # 多语言翻译文件
+│   ├── public         # 静态资源根目录（serverRoot），前端产物放此处的 <入口名>/ 下
+│   ├── template       # gview 模板（首页/错误页/邮件等）
+│   ├── addons         # 插件资源（模板/静态文件），按插件名分目录
+│   ├── generate       # 代码生成模板（curd/addon/queue/cron）
+│   ├── hack           # 开发工具配置（gfcli gen dao 等，仅 develop 模式加载）
+│   ├── ip             # IP 归属地库（qqwry 数据文件放这里）
+│   └── storage        # 本地数据：data(sql种子)/cert(证书)/cache(文件缓存)/diskqueue(磁盘队列)
 ├── internal
 │   ├── cmd
 │   ├── consts
@@ -44,14 +53,11 @@
 │   |   ├── do
 │   │   ├── entity
 │   │   └── input
-│   ├── packed
 │   ├── queues
 │   ├── router
 │   ├── service
 │   └── websocket
-├── manifest
-├── resource
-├── storage
+├── logs               # 运行日志目录（运行时自动创建，唯一不在 config/ 下的目录）
 ├── utility
 ├── go.mod
 ├── main.go
@@ -87,7 +93,17 @@
 | --- api                  | 前台通用接口，包含PC端、移动端接口等                                             |
 | --- home                 | 前台PC端、H5端页面                                                     |
 | --- websocket            | 可同时为多应用提供websocket接口                                            |
-| **hack**                 | 存放项目开发工具、脚本等内容例如，CLI工具的配置，各种shell/bat脚本等文件                      |
+| **config**               | 统一资源与配置目录。除 logs 外所有运行时依赖都收在这里，部署时只需带上这个目录即可              |
+| --- config.yaml          | 主配置文件（由 config.example.yaml 复制而来，不提交到仓库）                            |
+| --- casbin.conf          | casbin 权限模型文件                                                       |
+| --- i18n                 | 多语言翻译文件                                                        |
+| --- public               | 静态资源根目录，对应 `server.serverRoot`，生产前端产物放 `<入口名>/` 子目录                  |
+| --- template             | gview 模板目录，对应 `server.viewer.paths`                                   |
+| --- addons               | 插件资源目录（模板/静态文件），对应 `system.addonsResourcePath`                       |
+| --- generate             | 代码生成模板目录，对应 `develop.genCodes.templates`                            |
+| --- hack                 | 开发工具配置（gfcli gen dao 等），仅 `system.mode!=product` 时加载                     |
+| --- ip                   | IP 归属地数据库文件存放目录                                                |
+| --- storage              | 本地数据存储：data(建库SQL)/cert(支付等证书)/cache(文件缓存)/diskqueue(磁盘队列)          |
 | **internal**             | 业务逻辑存放目录通过Golang internal特性对外部隐藏可见性                             |
 | --- cmd                  | 命令行管理目录可以管理维护多个命令行                                              |
 | --- consts               | 项目内主要的常量定义                                                      |
@@ -101,16 +117,10 @@
 | --- --- do               | 用于dao数据操作中业务模型与实例模型转换，由工具维护，用户不能修改                              |
 | --- --- entity           | 与数据集合绑定的程序数据结构定义，通常和数据表一一对应                                     |
 | --- --- input            | 对内接口。用于controller调用service或service之间调用时的输入/输出结构定义，以及输入过滤和预处理    |
-| --- packed               | 将静态资源打包进可执行文件，无需单独部署                                            |
 | --- queues               | 为项目内所有的消息队列的消费者提供统一的初始化和处理                                      |
 | --- router               | 注册对外接口和分组中间件                                                    |
 | --- service              | 用于业务模块解耦的接口定义层具体的接口实现在logic中进行注入                                |
-| **manifest**             | 包含程序编译、部署、运行、配置的文件常见内容如下：                                       |
-| --- config               | 配置文件存放目录                                                        |
-| --- docker               | Docker镜像相关依赖文件，脚本文件等等                                           |
-| --- deploy               | 部署相关的文件默认提供了Kubernetes集群化部署的Yaml模板，通过kustomize管理                |
-| **resource**           	 | 静态资源文件。这些文件往往可以通过 资源打包/镜像编译 的形式注入到发布文件中                         |
-| **storage**           	  | 本地数据存储目录，例如文件缓存、磁盘队列数据、sql数据文件、SSL证书等                           |
+| **logs**                 | 运行日志目录，运行时自动创建，是唯一独立于 config/ 的运行时目录                             |
 | **utility**              | 一些常用的工具方法                                                       |
 | go.mod                   | 使用Go Module包管理的依赖描述文件                                           |
 | main.go                  | 程序入口文件                                                          |

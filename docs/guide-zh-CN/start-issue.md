@@ -46,9 +46,9 @@
 
 
 #### 3、cannot find "config/hack/config.yaml" in following paths:
-> 报错信息：get cli configuration file:hack/config.yaml, err:cannot find "config/hack/config.yaml" in following paths:
+> 报错信息：get cli configuration file:config/hack/config.yaml, err:cannot find "config/hack/config.yaml" in following paths:
 
-系统运行目录下配置hack/config.yaml文件。如果是生产环境运行，并且不需要开发工具相关功能，可以将`config/config.yaml`配置文件中的`system.mode`值改为`product`，这样启动时不会加载开发工具相关功能
+系统运行目录下配置config/hack/config.yaml文件。如果是生产环境运行，并且不需要开发工具相关功能，可以将`config/config.yaml`配置文件中的`system.mode`值改为`product`，这样启动时不会加载开发工具相关功能（使用根目录 build.bat 打包的产物已自动处理此项）
 
 #### 4、非超管角色提示：你没有访问权限！
 ![1.4.0.png](./images/issue/1.4.0.png)
@@ -57,7 +57,7 @@
 
 1. 定位缺失权限的接口
 - 用超管账号进入系统应用 -> 日志管理 -> 全局日志，搜索状态码为`62 无访问权限`的记录
-- 示例：若请求接口为`/admin/hgexample/treeTable/list`，需处理的权限路径为`/hgexample/treeTable/list`（去除`/admin`前缀）
+- 示例：若请求接口为`/admin/hgexample/treeTable/list`，需处理的权限路径为`/hgexample/treeTable/list`（去除后台前缀，默认为`/admin`，隐藏入口部署时为你的入口名）
 
 ![1.4.1.png](./images/issue/1.4.1.png)
 
