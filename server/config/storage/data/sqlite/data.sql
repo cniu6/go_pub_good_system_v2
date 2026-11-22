@@ -1267,7 +1267,10 @@ INSERT INTO `hg_sys_config` (`id`, `group`, `name`, `type`, `key`, `value`, `def
 (125,	'upload',	'minio是否启用SSL',	'int',	'uploadMinioUseSSL',	'1',	'',	650,	'',	1,	1,	'2021-01-30 13:27:43',	'2024-02-28 16:56:35'),
 (126,	'upload',	'minio存储路径',	'string',	'uploadMinioPath',	'hotgo/attachment/',	'',	650,	'',	1,	1,	'2021-01-30 13:27:43',	'2024-02-28 16:56:35'),
 (127,	'upload',	'minio桶名称',	'string',	'uploadMinioBucket',	'',	'',	650,	'',	1,	1,	'2021-01-30 13:27:43',	'2024-02-28 16:56:35'),
-(128,	'upload',	'minio对外访问域名',	'string',	'uploadMinioDomain',	'',	'',	650,	'',	1,	1,	'2021-01-30 13:27:43',	'2024-02-28 16:56:35');
+(128,	'upload',	'minio对外访问域名',	'string',	'uploadMinioDomain',	'',	'',	650,	'',	1,	1,	'2021-01-30 13:27:43',	'2024-02-28 16:56:35'),
+(129,	'login',	'验证码方式',	'int',	'loginCaptchaType',	'1',	'2',	1200,	'',	1,	1,	'2025-06-25 17:04:39',	'2025-06-25 17:23:15'),
+(130,	'login',	'极验验证ID',	'string',	'loginGeetestId',	'',	'',	1201,	'极验GT4后台的Captcha ID，验证码方式为极验时必填',	1,	1,	'2025-06-25 17:04:39',	'2025-06-25 17:23:15'),
+(131,	'login',	'极验验证密钥',	'string',	'loginGeetestKey',	'',	'',	1202,	'极验GT4后台的Captcha Key，仅服务端使用',	1,	1,	'2025-06-25 17:04:39',	'2025-06-25 17:23:15');
 
 INSERT INTO `hg_sys_cron` (`id`, `group_id`, `title`, `name`, `params`, `pattern`, `policy`, `count`, `sort`, `remark`, `status`, `created_at`, `updated_at`) VALUES
 (1,	1,	'测试任务',	'test',	'',	'* * * * * *',	1,	3,	10,	'测试无参数任务',	2,	'2022-10-01 22:02:09',	'2023-11-25 14:33:05'),

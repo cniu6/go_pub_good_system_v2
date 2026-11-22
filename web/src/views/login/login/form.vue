@@ -36,7 +36,14 @@
         </n-input>
       </n-form-item>
 
-      <n-form-item path="code" v-show="codeBase64 !== ''">
+      <n-form-item v-if="isGeetest" v-show="loginCaptchaSwitch">
+        <Geetest
+          ref="geetestRef"
+          :captcha-id="userStore.loginConfig?.loginGeetestId || ''"
+          @success="onGeetestSuccess"
+        />
+      </n-form-item>
+      <n-form-item v-else path="code" v-show="codeBase64 !== ''">
         <n-input-group>
           <n-input
             :style="{ width: '100%' }"
@@ -122,7 +129,9 @@
 
 <script lang="ts" setup>
   import '../components/style.less';
-  import { ref, onMounted } from 'vue';
+  import { ref, onMounted, computed } from 'vue';
+  import Geetest from '@/components/Geetest/index.vue';
+  import type { GeetestResult } from '@/components/Geetest/index.vue';
   import { useRoute, useRouter } from 'vue-router';
   import { useUserStore } from '@/store/modules/user';
   import { useMessage, useLoadingBar } from 'naive-ui';
@@ -172,6 +181,19 @@
   const route = useRoute();
   const { sendLabel, isCounting, loading: sendLoading, activateSend } = useSendCode();
   const emit = defineEmits(['updateActiveModule']);
+  const geetestRef = ref<InstanceType<typeof Geetest>>();
+  const geetestResult = ref<GeetestResult | null>(null);
+  const isGeetest = computed(() => userStore.loginConfig?.loginCaptchaType === 3);
+  const loginCaptchaSwitch = computed(() => userStore.loginConfig?.loginCaptchaSwitch === 1);
+
+  function onGeetestSuccess(result: GeetestResult) {
+    geetestResult.value = result;
+  }
+
+  function resetGeetest() {
+    geetestResult.value = null;
+    geetestRef.value?.reset();
+  }
   const LOGIN_NAME = PageEnum.BASE_LOGIN_NAME;
   const debounceHandleSubmit = useDebounceFn((e) => {
     handleSubmit(e);
@@ -203,9 +225,15 @@
     e.preventDefault();
     formRef.value.validate(async (errors) => {
       if (!errors) {
-        if (userStore.loginConfig?.loginCaptchaSwitch === 1 && formInline.value.code === '') {
-          message.error('请输入验证码');
-          return;
+        if (loginCaptchaSwitch.value) {
+          if (isGeetest.value && geetestResult.value === null) {
+            message.error('请先完成滑块验证');
+            return;
+          }
+          if (!isGeetest.value && formInline.value.code === '') {
+            message.error('请输入验证码');
+            return;
+          }
         }
 
         const params = {
@@ -213,6 +241,7 @@
           password: aesEcb.encrypt(formInline.value.pass),
           cid: formInline.value.cid,
           code: formInline.value.code,
+          ...(geetestResult.value ?? {}),
         };
         await handleLoginResp(userStore.login(params));
       } else {
@@ -222,7 +251,7 @@
   };
 
   async function refreshCode() {
-    if (userStore.loginConfig?.loginCaptchaSwitch !== 1) {
+    if (!loginCaptchaSwitch.value || isGeetest.value) {
       return;
     }
     loadingBar.start();
@@ -301,6 +330,7 @@
       } else {
         message.destroyAll();
         message.info(msg || '登录失败');
+        resetGeetest();
         await refreshCode();
       }
     } finally {

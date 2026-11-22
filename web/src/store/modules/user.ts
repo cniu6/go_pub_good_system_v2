@@ -64,6 +64,8 @@ export interface ConfigState {
 export interface LoginConfigState {
   loginRegisterSwitch: number;
   loginCaptchaSwitch: number;
+  loginCaptchaType: number;
+  loginGeetestId: string;
   loginAutoOpenId: number;
   loginProtocol: string;
   loginPolicy: string;

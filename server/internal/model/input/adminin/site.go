@@ -53,6 +53,12 @@ type AccountLoginInp struct {
 	Cid      string `json:"cid"  dc:"验证码ID"`
 	Code     string `json:"code" dc:"验证码"`
 	IsLock   bool   `json:"isLock"  dc:"是否为锁屏状态"`
+	// 验证码方式为极验时，由前端滑块组件回传以下参数
+	LotNumber     string `json:"lot_number" dc:"极验流水号"`
+	CaptchaOutput string `json:"captcha_output" dc:"极验输出"`
+	PassToken     string `json:"pass_token" dc:"极验通行凭证"`
+	GenTime       string `json:"gen_time" dc:"极验生成时间"`
+	CaptchaId     string `json:"captcha_id" dc:"极验验证ID"`
 }
 
 // MobileLoginInp 手机号登录

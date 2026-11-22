@@ -177,6 +177,8 @@ type LoginConfig struct {
 	RegisterSwitch int     `json:"loginRegisterSwitch"`
 	CaptchaSwitch  int     `json:"loginCaptchaSwitch"`
 	CaptchaType    int     `json:"loginCaptchaType"`
+	GeetestId      string  `json:"loginGeetestId"`
+	GeetestKey     string  `json:"loginGeetestKey"`
 	Avatar         string  `json:"loginAvatar"`
 	RoleId         int64   `json:"loginRoleId"`
 	DeptId         int64   `json:"loginDeptId"`

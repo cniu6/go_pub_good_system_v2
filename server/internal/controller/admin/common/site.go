@@ -11,6 +11,7 @@ import (
 	"hotgo/api/admin/common"
 	"hotgo/internal/consts"
 	"hotgo/internal/library/captcha"
+	"hotgo/internal/library/geetest"
 	"hotgo/internal/library/token"
 	"hotgo/internal/service"
 	"hotgo/utility/validate"
@@ -90,6 +91,8 @@ func (c *cSite) LoginConfig(ctx context.Context, _ *common.SiteLoginConfigReq) (
 		return
 	}
 
+	// 密钥不下发前端
+	login.GeetestKey = ""
 	res.LoginConfig = login
 	res.I18nSwitch = g.Cfg().MustGet(ctx, "system.i18n.switch", true).Bool()
 	res.DefaultLanguage = g.Cfg().MustGet(ctx, "system.i18n.defaultLanguage", consts.SysDefaultLanguage).String()
@@ -103,8 +106,10 @@ func (c *cSite) Captcha(ctx context.Context, _ *common.LoginCaptchaReq) (res *co
 	if err != nil {
 		return
 	}
-	cid, base64 := captcha.Generate(ctx, loginConf.CaptchaType)
-	res = &common.LoginCaptchaRes{Cid: cid, Base64: base64}
+	res = &common.LoginCaptchaRes{}
+	if loginConf.CaptchaType != consts.CaptchaTypeGeetest {
+		res.Cid, res.Base64 = captcha.Generate(ctx, loginConf.CaptchaType)
+	}
 	return
 }
 
@@ -141,9 +146,20 @@ func (c *cSite) AccountLogin(ctx context.Context, req *common.AccountLoginReq) (
 	}
 
 	if login.CaptchaSwitch == consts.StatusEnabled && !(req.IsLock && canSkipCaptcha(ctx, req.Username)) {
-		// 校验 验证码
-		if !captcha.Verify(req.Cid, req.Code) {
+		if login.CaptchaType == consts.CaptchaTypeGeetest {
+			// 极验滑块验证，服务端二次校验前端回传参数
+			err = geetest.Verify(ctx, login.GeetestId, login.GeetestKey, &geetest.Params{
+				LotNumber:     req.LotNumber,
+				CaptchaOutput: req.CaptchaOutput,
+				PassToken:     req.PassToken,
+				GenTime:       req.GenTime,
+				CaptchaId:     req.CaptchaId,
+			})
+		} else if !captcha.Verify(req.Cid, req.Code) {
+			// 校验 验证码
 			err = gerror.New("验证码错误")
+		}
+		if err != nil {
 			return
 		}
 	}

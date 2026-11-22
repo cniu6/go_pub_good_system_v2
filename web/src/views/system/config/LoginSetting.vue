@@ -17,9 +17,28 @@
             <n-space>
               <n-radio :value="1">字符</n-radio>
               <n-radio :value="2">算数</n-radio>
+              <n-radio :value="3">极验</n-radio>
             </n-space>
           </n-radio-group>
         </n-form-item>
+
+        <template v-if="formValue.loginCaptchaType === 3">
+          <n-form-item label="极验验证ID" path="loginGeetestId">
+            <n-input
+              v-model:value="formValue.loginGeetestId"
+              placeholder="极验 GT4 后台的 Captcha ID"
+            />
+          </n-form-item>
+          <n-form-item label="极验验证密钥" path="loginGeetestKey">
+            <n-input
+              v-model:value="formValue.loginGeetestKey"
+              type="password"
+              show-password-on="click"
+              placeholder="极验 GT4 后台的 Captcha Key"
+            />
+            <template #feedback>仅服务端使用，不会下发到前端</template>
+          </n-form-item>
+        </template>
 
         <n-form-item label="注册开关" path="loginRegisterSwitch">
           <n-radio-group v-model:value="formValue.loginRegisterSwitch" name="cashSwitch">
@@ -122,7 +141,9 @@
   const formValue = ref({
     loginRegisterSwitch: 1,
     loginCaptchaSwitch: 1,
-    loginCaptchaType: 1, // 1: 'str' or 2: 'numMath'
+    loginCaptchaType: 1, // 1: 'str' 2: 'numMath' 3: 'geetest'
+    loginGeetestId: '',
+    loginGeetestKey: '',
     loginForceInvite: 2,
     loginAutoOpenId: 2,
     loginAvatar: '',
