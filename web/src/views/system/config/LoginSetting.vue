@@ -197,6 +197,14 @@
   function formSubmit() {
     formRef.value.validate((errors) => {
       if (!errors) {
+        // 极验模式下缺密钥会导致所有人无法登录，保存前拦截
+        if (
+          formValue.value.loginCaptchaType === 3 &&
+          (!formValue.value.loginGeetestId || !formValue.value.loginGeetestKey)
+        ) {
+          message.error('验证码方式为极验时，必须填写极验验证ID和密钥，否则将无法登录');
+          return;
+        }
         updateConfig({ group: group.value, list: formValue.value })
           .then((_res) => {
             message.success('更新成功');

@@ -91,6 +91,13 @@ func (s *sSysConfig) GetLogin(ctx context.Context) (conf *model.LoginConfig, err
 		return
 	}
 	err = gconv.Scan(models.List, &conf)
+	if err != nil {
+		return
+	}
+	// 极验未配置密钥时降级回图形码，避免后台误配导致所有人无法登录
+	if conf.CaptchaType == consts.CaptchaTypeGeetest && (conf.GeetestId == "" || conf.GeetestKey == "") {
+		conf.CaptchaType = consts.CaptchaTypeString
+	}
 	return
 }
 
