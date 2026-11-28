@@ -7,6 +7,8 @@ package router
 
 import (
 	"context"
+
+	"github.com/gogf/gf/v2/frame/g"
 	"github.com/gogf/gf/v2/net/ghttp"
 	"hotgo/internal/consts"
 	"hotgo/internal/controller/admin/admin"
@@ -19,9 +21,10 @@ import (
 )
 
 func Admin(ctx context.Context, group *ghttp.RouterGroup) {
-	// 兼容后台登录入口
+	// 页面和管理 API 可挂载在不同路径，兼容入口应指向前端页面。
+	publicPath := g.Cfg().MustGet(ctx, "router.admin.publicPath", "/admin").String()
 	group.ALL("/login", func(r *ghttp.Request) {
-		r.Response.RedirectTo("/admin")
+		r.Response.RedirectTo(publicPath)
 	})
 
 	group.Group(simple.RouterPrefix(ctx, consts.AppAdmin), func(group *ghttp.RouterGroup) {

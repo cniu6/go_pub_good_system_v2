@@ -135,6 +135,8 @@ router:
   admin:
     # 前缀
     prefix: "/admin"
+    # /login 的页面入口；一键打包从 VITE_PUBLIC_PATH 写入，不等同于 API 前缀。
+    publicPath: "/admin/"
     # 兼容已有部署：仅在 rateLimit.trustedProxies 未配置时读取旧代理列表。
     # loginRateLimit:
     #   trustedProxies: []
@@ -166,6 +168,8 @@ router:
   websocket:
     # 前缀
     prefix: "/socket"
+    # 同源部署时前端使用当前站点连接；一键打包自动开启，独立部署默认沿用原地址配置。
+    sameOrigin: false
     # 不需要验证登录的路由地址
     exceptLogin: [ ]
   # 前台页面

@@ -14,6 +14,7 @@ import (
 	"hotgo/internal/library/geetest"
 	"hotgo/internal/library/token"
 	"hotgo/internal/service"
+	"hotgo/utility/simple"
 	"hotgo/utility/validate"
 
 	"github.com/gogf/gf/v2/errors/gerror"
@@ -46,6 +47,12 @@ func (c *cSite) Config(ctx context.Context, _ *common.SiteConfigReq) (res *commo
 }
 
 func (c *cSite) getWsAddr(ctx context.Context, request *ghttp.Request) string {
+	path := simple.RouterPrefix(ctx, consts.AppWebSocket)
+	if g.Cfg().MustGet(ctx, "router.websocket.sameOrigin", false).Bool() {
+		// TLS 可能终止在反向代理；只返回实际注册路径，由浏览器确定外部域名、端口和协议。
+		return path
+	}
+
 	// 如果是本地IP访问，则认为是调试模式，走实际请求地址，否则走配置中的地址
 	// 尝试读取hostname，兼容本地运行模式
 	ip := ghttp.RequestFromCtx(ctx).GetHeader("hostname")
@@ -54,7 +61,7 @@ func (c *cSite) getWsAddr(ctx context.Context, request *ghttp.Request) string {
 	}
 
 	if validate.IsLocalIPAddr(ip) {
-		return "ws://" + ip + ":" + gstr.StrEx(request.Host, ":") + g.Cfg().MustGet(ctx, "router.websocket.prefix").String()
+		return "ws://" + ip + ":" + gstr.StrEx(request.Host, ":") + path
 	}
 
 	basic, err := service.SysConfig().GetBasic(ctx)

@@ -5,33 +5,43 @@
 - 一键打包（推荐）
 - 手动编译
 - 产物结构
-- 隐藏后台入口
+- 生产入口配置
 - 修改生产配置文件
 - 启动服务
 - Nginx配置
 
 ### 一键打包（推荐）
 
-项目根目录提供 `build.bat`，一次完成前端构建、依赖拷贝与 Linux amd64 交叉编译：
+项目根目录的 `build.bat` 只交叉编译一个 Linux amd64 目标：每次先清空根目录 `build/`，构建前端并用 GoFrame `gres` 压缩、嵌入静态资源，编译后再使用 UPX `--lzma` 压缩和校验 `hotgo`。本地开发继续使用开发环境配置和 `go run`，不额外生成 Windows 或其他架构的可执行文件。
 
 ```bat
-REM 普通打包，后台入口为 /admin
+REM Vite 自动读取 web/.env.production
 build.bat
 
-REM 隐藏后台入口（推荐生产使用），如：
-build.bat sys-mgr-x8
-
-REM 跳过前端构建（沿用已有 web/dist）
-build.bat skipweb [入口名]
+REM 复用按当前 web/.env.production 构建的 web/dist
+build.bat skipweb
 ```
 
-产物输出到根目录 `build/`：静态链接 ELF 二进制（CGO_ENABLED=0，无 glibc 依赖）+ `config/` 依赖目录 + `logs/`。
+前端和后端入口都从 `web/.env.production` 读取：`VITE_PUBLIC_PATH` 控制前端静态资源基路径，`VITE_GLOB_API_URL_PREFIX` 控制前端 API 与后端管理路由前缀，两者可按部署路径分别设置；后端 WebSocket、swagger 和 api.json 从 API 前缀派生。BAT 不接收入口参数、不覆盖 Vite 环境变量。
 
-打包时 `deploy/pack_config.ps1` 会自动把 `build/config/config.yaml` 生产化：
-`system.mode=product`、`debug=false`，并按入口名重写 `router.admin.prefix`、
-`router.websocket.prefix`、`server.openapiPath`、`server.swaggerPath`。
+管理员 API 的入口路径不替代 `AdminAuth` 或防爆破。访问限速覆盖后台 API、普通 `/api`、健康检查、支付回调及通过主 HTTP 服务注册的插件 admin/api 路由。请求先按来源 IP 计数；通过原有认证和权限检查的后台请求再按管理员账号计数。普通 `/api` 不新增登录要求。WebSocket、TCP 和静态资源不纳入限速。
 
-### 手动编译
+- 默认 IP 额度：后台 `20 次/秒、突发 40`，普通 API `10 次/秒、突发 20`。后台账号和手机登录共享同一个 IP 桶，初始突发 10 次，约每 6 秒补 1 次；原有账号/手机号连续失败锁继续生效。
+- 默认账号额度：普通管理员 `5 次/秒、突发 10`，超管 `20 次/秒、突发 40`。档位优先级为账号绑定、超管专档、角色绑定、应用默认；同角色账号不共享额度。
+- 在后台「系统 → 访问限速」按应用、HTTP 方法和去掉部署前缀后的注册路径配置接口。例如后台字典接口使用 `GET /dictData/option/{Type}`，不要填写某个实际参数值。同一 IP 桶组必须使用相同速率和突发值。关闭单条接口规则只关闭它的 IP 桶，不会取消账号限速或鉴权。
+- 档位接口覆盖可只填速率或突发值；两项都留空即移除接口覆盖。删除数据库同名规则或档位可回到 YAML 默认；全局开关和可信代理也可分别恢复部署默认。
+
+已有数据库先执行当前数据库类型对应的 `config/storage/data/upgrade/api_rate_limit_*.sql`。按 `config.example.yaml` 的 `rateLimit` 段设置部署默认，后台只保存覆盖项。多实例部署使用同一数据库、Redis 和限速默认配置，并启用 `system.isCluster`。保存后本节点立即生效，其他节点收到 Redis 通知后刷新；漏收通知的节点每 30 秒检查一次数据库版本。超限返回 HTTP 429 和 `Retry-After`；Redis 故障时受保护请求返回 HTTP 503，不进入业务处理。页面统计为当前节点的令牌桶检查次数，不是集群请求总量。
+
+默认直接使用 TCP 连接来源，不信任 `X-Forwarded-For`。只有经过可信反向代理时，才在后台「可信代理」或 `rateLimit.trustedProxies` 填写实际代理 IP/CIDR；代理应正确追加 `X-Forwarded-For`。应用从链尾向前查找第一个非可信地址。只有 `rateLimit.trustedProxies` 未设置时，才兼容读取 `router.admin.loginRateLimit.trustedProxies`；显式空列表表示不信任任何代理。
+
+前端生产构建会压缩 HTML、JavaScript 和 CSS；前后端应用代码及前端资源合并在 `build/hotgo`。运行配置、模板、插件数据、日志、上传文件等仍保留在 `build/config/` 和 `build/logs/`，因此是“前后端一个可执行文件”，不是整个部署只有一个文件。
+
+打包时 `deploy/pack_config.ps1` 从同一个 `.env.production` 读取入口，自动把 `build/config/config.yaml` 切换到生产模式：`system.mode=product`、`debug=false`，并同步设置 `router.admin.prefix`、`router.websocket.prefix`、`server.openapiPath` 和 `server.swaggerPath`。
+
+### 手动编译（前端外置）
+
+下面的手动流程仍把前端放在 `server/config/public/admin/`，不会生成前后端单文件；若修改 `web/.env.production` 的 `VITE_PUBLIC_PATH`，也要同步调整手动部署目录。需要嵌入式产物时请运行上面的一键脚本。
 
 ```shell
 cd server                                             # 切换到服务端目录下
@@ -45,9 +55,9 @@ CGO_ENABLED=0 GOOS=linux GOARCH=amd64 go build -ldflags "-s -w" -o ./temp/hotgo 
 # 不出意外你已经编译好了hotgo可执行文件！
 ```
 
-> 也支持 `cd server && make build` 一键编译（需 make 与 gf cli 环境）。
-> `config/hack/config.yaml` 中 `gfcli.build` 仅为 gf cli 的开发编译参数，无资源内嵌配置，
-> 所有资源一律以 `config/` 目录外置形式部署。
+> 也支持 `cd server && make build` 一键编译（需 make 与 gf cli 环境），该手动流程仍以外置资源部署。
+> `config/hack/config.yaml` 中 `gfcli.build` 仅为 gf cli 的开发编译参数；根目录 `build.bat`
+> 会在构建时生成 `internal/packed` 资源包并由主程序导入，从而把后台前端嵌入可执行文件。
 
 ### 产物结构
 
@@ -58,8 +68,7 @@ build/
 │   ├── config.yaml
 │   ├── casbin.conf
 │   ├── i18n/
-│   ├── public/
-│   │   └── <入口名>/     # 前端 SPA（默认 admin）
+│   ├── public/           # 其他静态文件和上传内容；后台 SPA 已嵌入 hotgo
 │   ├── template/
 │   ├── addons/
 │   ├── generate/
@@ -69,15 +78,13 @@ build/
 └── logs/                # 运行日志目录
 ```
 
-### 隐藏后台入口
+### 生产入口配置
 
-后台 SPA、后台 REST API、websocket、swagger、api.json 统一挂在 `/<入口名>` 前缀下，
-`/admin` 返回 404。前台 `/`、`/home`、`/api` 等路由不受影响。
+静态资源目录由 `VITE_PUBLIC_PATH` 决定，后端管理 API 路由由 `VITE_GLOB_API_URL_PREFIX` 决定；两者在同一个 `web/.env.production` 中分别配置，默认值均为 `/admin`。需要调整时按实际访问路径设置，再运行 `build.bat`，不向 BAT 传入口参数。
 
-- 打包：`build.bat <入口名>` 注入到前端 `VITE_PUBLIC_PATH`、`VITE_GLOB_API_URL_PREFIX`
-  与后端 `router.admin.prefix` 等配置，一个参数五处联动
-- 入口名等同访问口令，生产环境建议随机串（如 `sys-mgr-x8`），不要使用字典词汇
-- 域名部署时记得把后台「基本配置」中的 websocket 地址改为 `wss://域名/<入口名>/socket`
+使用 `build.bat skipweb` 时，脚本会检查 `web/dist` 的 `index.html` 和 `app.config.js`；页面或 API 前缀不匹配、产物缺失会在清空旧 `build` 前中止。修改入口后运行 `build.bat` 重新构建前端。日常本机开发使用 `.env.development` 和 `go run`；根目录打包脚本只生成 Linux amd64 产物。
+
+一键打包会把管理 API 前缀和由它派生的 WebSocket 路径写入输出的 `config/config.yaml`，并启用 `router.websocket.sameOrigin`。例如 `VITE_GLOB_API_URL_PREFIX=/admin` 对应 `/admin/socket`，改为 `/ops/console` 则对应 `/ops/console/socket`，设为 `/` 时是 `/socket`。前端从服务端读取实际路径，使用当前页面的域名和端口，HTTP 用 `ws://`，HTTPS 用 `wss://`；后台「基本配置」无需填写 WebSocket 地址。兼容入口 `/login` 按 `VITE_PUBLIC_PATH` 跳转到前端页面，不使用管理 API 前缀。同源打包时 `VITE_GLOB_API_URL` 留空，普通 `/api` 路由不随管理前缀改变。
 
 ### 修改生产配置文件
 - 配置文件：`config/config.yaml`
@@ -93,34 +100,21 @@ cd build && chmod +x hotgo && ./hotgo
 > 其他启动方式可参考 gf 官方推荐：https://goframe.org/pages/viewpage.action?pageId=1114403
 
 
-### Nginx配置
-```
-      # websocket（默认 /socket，隐藏入口部署时改为 /<入口名>/socket）
-      location = /socket  {
-  			proxy_pass http://127.0.0.1:8000/socket;
-  			proxy_set_header X-Real-IP $remote_addr;
-  			proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
-  			proxy_set_header Host $host;
-  			proxy_set_header X-NginX-Proxy true;
-  			proxy_http_version 1.1;
-  			proxy_set_header Upgrade $http_upgrade;
-  			proxy_set_header Connection "Upgrade";
-  			proxy_connect_timeout 600s;
-  			proxy_read_timeout 600;
-  			proxy_send_timeout 600s;
-      }
+### 宝塔 / Nginx 整站反向代理
 
-      # http
-      location ^~ / {
-          proxy_set_header Host $http_host;
-          proxy_set_header  X-Real-IP $remote_addr;
-          proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
-          proxy_set_header X-Forwarded-Proto $scheme;
-          proxy_pass http://127.0.0.1:8000/;
-          proxy_redirect off;
-          proxy_buffering off;
-          proxy_http_version 1.1;
-          proxy_set_header Upgrade $http_upgrade;
-          proxy_set_header Connection upgrade;
-    }
+在宝塔添加一条反向代理，将整个站点转发到 Go 的 HTTP 服务，例如 `http://127.0.0.1:7154`。Go 的 `server.address` 要监听同一端口，例如 `127.0.0.1:7154`；若仍使用默认 `8000`，代理目标也填 `8000`。`proxy_pass` 只填上游地址，不附加 URI；保留 HTTP/1.1 和升级头即可，伪静态留空，不需要单独配置 `/socket` 或管理入口。
+
+```nginx
+location / {
+    proxy_pass http://127.0.0.1:7154;
+    proxy_set_header Host $host;
+    proxy_set_header X-Real-IP $remote_addr;
+    proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
+    proxy_http_version 1.1;
+    proxy_set_header Upgrade $http_upgrade;
+    proxy_set_header Connection "upgrade";
+    proxy_read_timeout 86400s;
+}
 ```
+
+页面、静态资源、API 和 WebSocket 都通过这条代理到达同一个 Go 服务。用域名加 `VITE_PUBLIC_PATH` 访问后台，例如 `https://example.com/admin/`。如需按真实客户端 IP 限速，按前文只信任 Go 看到的代理连接来源 IP；同机环回代理可配置 `127.0.0.1`。

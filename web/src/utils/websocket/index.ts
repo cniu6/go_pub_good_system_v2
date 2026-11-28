@@ -11,9 +11,11 @@ export interface WebSocketMessage {
   timestamp: number;
 }
 
+type WebSocketMessageHandler = (message: WebSocketMessage) => void;
+
 let socket: WebSocket;
 let isActive: boolean;
-const messageHandler: Map<string, Function> = new Map();
+const messageHandler = new Map<string, WebSocketMessageHandler>();
 
 export default () => {
   const heartCheck = {
@@ -49,19 +51,25 @@ export default () => {
   let timer: ReturnType<typeof setTimeout>;
   const createSocket = () => {
     console.log('[WebSocket] createSocket...');
-    if (useUserStore.token === '' || useUserStore.config?.wsAddr == '') {
-      console.error('[WebSocket] 用户未登录，稍后重试...');
+    const wsAddr = useUserStore.config?.wsAddr;
+    if (!useUserStore.token || !wsAddr) {
+      console.error('[WebSocket] 登录或连接配置尚未就绪，稍后重试...');
       resetReconnect();
       return;
     }
     try {
-      socket = new WebSocket(`${useUserStore.config?.wsAddr}?authorization=${useUserStore.token}`);
+      // 站内地址继承浏览器看到的协议和端口，不受代理到 Go 的内部 HTTP 连接影响。
+      const url = new URL(wsAddr, window.location.origin);
+      if (url.protocol === 'https:') url.protocol = 'wss:';
+      if (url.protocol === 'http:') url.protocol = 'ws:';
+      url.searchParams.set('authorization', useUserStore.token);
+      socket = new WebSocket(url.href);
       init();
       if (lockReconnect) {
         lockReconnect = false;
       }
-    } catch (e) {
-      console.error(`[WebSocket] createSocket err: ${e}`);
+    } catch {
+      console.error('[WebSocket] 创建连接失败，请检查 WebSocket 地址。');
       resetReconnect();
       return;
     }
@@ -131,7 +139,7 @@ export default () => {
 
 function onMessage(message: WebSocketMessage) {
   let handled = false;
-  messageHandler.forEach((value: Function, key: string) => {
+  messageHandler.forEach((value, key) => {
     if (message.event === key || key === '*') {
       handled = true;
       value.call(null, message);
@@ -173,7 +181,7 @@ export function sendMsg(event: string, data: any = null, isRetry = true) {
 }
 
 // 添加消息处理
-export function addOnMessage(key: string, value: Function): void {
+export function addOnMessage(key: string, value: WebSocketMessageHandler): void {
   messageHandler.set(key, value);
 }
 
@@ -183,6 +191,6 @@ export function removeOnMessage(key: string): boolean {
 }
 
 // 查看所有消息处理
-export function getAllOnMessage(): Map<string, Function> {
+export function getAllOnMessage(): Map<string, WebSocketMessageHandler> {
   return messageHandler;
 }

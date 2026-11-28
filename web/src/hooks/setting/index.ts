@@ -23,7 +23,8 @@ export const useGlobSetting = (): Readonly<GlobConfig> => {
     title: VITE_GLOB_APP_TITLE,
     apiUrl: VITE_GLOB_API_URL,
     shortName: VITE_GLOB_APP_SHORT_NAME,
-    urlPrefix: VITE_GLOB_API_URL_PREFIX,
+    // 与打包路由一致：根前缀不参与拼接，避免生成以 // 开头的请求地址。
+    urlPrefix: VITE_GLOB_API_URL_PREFIX?.replace(/\/$/, ''),
     uploadUrl: VITE_GLOB_UPLOAD_URL,
     imgUrl: VITE_GLOB_IMG_URL,
   };

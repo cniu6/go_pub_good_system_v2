@@ -1,106 +1,220 @@
 @echo off
-REM =====================================================
-REM HotGo Ò»¼ü´ò°ü½Å±¾£¨Windows -> Linux amd64 ½»²æ±àÒë£©
-REM ²úÎï£ºbuild/ Ä¿Â¼£¬¿½±´µ½ Linux ºóÖ±½Ó ./hotgo ÔËĞĞ
-REM
-REM ÓÃ·¨£º
-REM   build.bat                     È«Á¿´ò°ü£¬ºóÌ¨Èë¿ÚÄ¬ÈÏ /admin
-REM   build.bat <Èë¿ÚÃû>            È«Á¿´ò°ü£¬Òş²ØºóÌ¨Èë¿Ú£¬Èç build.bat sys-mgr-x8
-REM   build.bat skipweb [Èë¿ÚÃû]    Ìø¹ıÇ°¶Ë¹¹½¨£¨ÑØÓÃÒÑÓĞ web/dist£©
-REM =====================================================
-setlocal enabledelayedexpansion
-set ROOT=%~dp0
-set OUT=%ROOT%build
+chcp 65001 >nul
+setlocal EnableExtensions DisableDelayedExpansion
+cd /d "%~dp0" || exit /b 1
 
+set "ROOT=%~dp0"
+set "SERVER=%ROOT%server"
+set "WEB=%ROOT%web"
+set "OUT=%ROOT%build"
+if defined BUILD_OUT (
+    for %%I in ("%BUILD_OUT%") do set "OUT=%%~fI"
+)
+
+set "SKIPWEB="
+set "PACK_ATTEMPTED="
 if /i "%~1"=="skipweb" (
-    set SKIPWEB=1
-    set ADMIN_ENTRY=%~2
+    set "SKIPWEB=1"
+    if not "%~2"=="" (
+        echo [é”™è¯¯] ç”¨æ³•ï¼šbuild.bat [skipweb]ï¼›å…¥å£è¯·åœ¨ web\.env.production ä¸­é…ç½®ã€‚
+        goto :fail
+    )
 ) else (
-    set ADMIN_ENTRY=%~1
+    if not "%~1"=="" (
+        echo [é”™è¯¯] ç”¨æ³•ï¼šbuild.bat [skipweb]ï¼›å…¥å£è¯·åœ¨ web\.env.production ä¸­é…ç½®ã€‚
+        goto :fail
+    )
 )
-if not defined ADMIN_ENTRY set ADMIN_ENTRY=admin
-echo    ºóÌ¨Èë¿ÚÂ·¾¶: /%ADMIN_ENTRY%
+if not exist "%SERVER%\main.go" (
+    echo [é”™è¯¯] æ‰¾ä¸åˆ°æœåŠ¡ç«¯å…¥å£ï¼š%SERVER%\main.go
+    goto :fail
+)
+if not exist "%WEB%\package.json" (
+    echo [é”™è¯¯] æ‰¾ä¸åˆ°å‰ç«¯é¡¹ç›®ï¼š%WEB%\package.json
+    goto :fail
+)
+if not exist "%WEB%\.env.production" (
+    echo [é”™è¯¯] æ‰¾ä¸åˆ°ç”Ÿäº§ç¯å¢ƒæ–‡ä»¶ï¼š%WEB%\.env.production
+    goto :fail
+)
+powershell -NoProfile -ExecutionPolicy Bypass -File "%ROOT%deploy\pack_config.ps1" -FrontendEnvPath "%WEB%\.env.production" -ValidateOnly
+if errorlevel 1 goto :fail
+if not exist "%SERVER%\config\config.example.yaml" (
+    echo [é”™è¯¯] æ‰¾ä¸åˆ°æœåŠ¡ç«¯ç¤ºä¾‹é…ç½®ã€‚
+    goto :fail
+)
 
-echo == [1/4] Ç°¶Ë¹¹½¨ ==
+echo å‰ç«¯åŸºè·¯å¾„å’Œåç«¯ç®¡ç† API å‰ç¼€å‡ç”± web\.env.production é…ç½®ã€‚
+echo.
+echo [1/4] æ„å»ºå‰ç«¯ï¼ˆç”Ÿäº§æ¨¡å¼å‹ç¼©ï¼‰
 if defined SKIPWEB (
-    echo    Ìø¹ıÇ°¶Ë¹¹½¨£¬Ê¹ÓÃÒÑÓĞ web\dist
+    echo    è·³è¿‡å‰ç«¯æ„å»ºï¼Œå¤ç”¨ web\distã€‚
 ) else (
-    REM Òş²ØÈë¿Ú×¢ÈëÇ°¶Ë»·¾³±äÁ¿£¨vite ¹¹½¨ÆÚÉúĞ§£¬app.config.js Í¬²½£©
-    set VITE_PUBLIC_PATH=/%ADMIN_ENTRY%
-    set VITE_GLOB_API_URL_PREFIX=/%ADMIN_ENTRY%
-    where pnpm >nul 2>&1
-    if errorlevel 1 (
-        REM lockfileVersion 9.0 -> ¹Ì¶¨ pnpm@9£¬±ÜÃâ pnpm12 ¹©Ó¦Á´²ßÂÔÎóÉ±
-        echo    Î´ÕÒµ½ pnpm£¬Ê¹ÓÃ npx pnpm@9
-        set PNPM=call npx pnpm@9
-    ) else (
-        set PNPM=call pnpm
+    call :build_frontend
+    if errorlevel 1 goto :fail
+)
+powershell -NoProfile -ExecutionPolicy Bypass -File "%ROOT%deploy\pack_config.ps1" -FrontendEnvPath "%WEB%\.env.production" -FrontendDistPath "%WEB%\dist" -ValidateOnly
+if errorlevel 1 goto :fail
+
+REM æ‹’ç»è¿‡æœŸçš„å‰ç«¯äº§ç‰©æ—¶ä¿ç•™ä¸Šä¸€æ¬¡æ‰“åŒ…è¾“å‡ºã€‚
+if exist "%OUT%" (
+    echo æ¸…ç©ºæ—§æ‰“åŒ…ç›®å½•ï¼š%OUT%
+    rd /s /q "%OUT%"
+    if exist "%OUT%" (
+        echo [é”™è¯¯] æ— æ³•æ¸…ç©º build ç›®å½•ï¼Œè¯·æ£€æŸ¥æ–‡ä»¶å ç”¨æˆ–æƒé™ã€‚
+        goto :fail
     )
-    pushd "%ROOT%web"
-    if exist "node_modules" (
-        echo    node_modules ÒÑ´æÔÚ£¬Ìø¹ı install
-    ) else (
-        !PNPM! install || goto :err
+)
+mkdir "%OUT%"
+if errorlevel 1 goto :fail
+
+REM è¿™æ˜¯æ„å»ºæ—¶ç”Ÿæˆçš„ GoFrame å‰ç«¯èµ„æºæ³¨å†Œä»£ç ï¼Œæ¸…é™¤ä¸Šæ¬¡ä¸­æ–­ç•™ä¸‹çš„æ–‡ä»¶ã€‚
+if exist "%SERVER%\internal\packed\packed.go" (
+    del /q "%SERVER%\internal\packed\packed.go" >nul 2>&1
+    if exist "%SERVER%\internal\packed\packed.go" (
+        echo [é”™è¯¯] æ— æ³•æ¸…ç†ä¸Šæ¬¡ç”Ÿæˆçš„å‰ç«¯èµ„æºæ³¨å†Œæ–‡ä»¶ã€‚
+        goto :fail
     )
-    !PNPM! run build || goto :err
-    popd
 )
-if not exist "%ROOT%web\dist\index.html" (
-    echo [¾¯¸æ] web\dist ²»´æÔÚ£¬½«Ö»´ò°üºó¶Ë£¨´¿APIÄ£Ê½£©
-    set NOWEB=1
-)
-
-echo == [2/4] ×¼±¸²úÎïÄ¿Â¼ ==
-if exist "%OUT%" rd /s /q "%OUT%"
-mkdir "%OUT%\logs"
-xcopy /e /i /y /q "%ROOT%server\config" "%OUT%\config\" >nul
-REM ÇåÀíÔËĞĞÊ±²ĞÁôÊı¾İ£¬Ö»±£ÁôÄ¿Â¼
-rd /s /q "%OUT%\config\storage\cache" "%OUT%\config\storage\diskqueue" 2>nul
-mkdir "%OUT%\config\storage\cache"
-mkdir "%OUT%\config\storage\diskqueue"
-
-echo == [3/4] ¿½±´ÔËĞĞÊ±ÒÀÀµ ==
-REM ÅäÖÃÎÄ¼ş£ºÓÅÏÈÓÃ»§ÒÑÓĞµÄ config.yaml£¬·ñÔòÓÃÊ¾ÀıÉú³É
-if exist "%OUT%\config\config.yaml" (
-    echo    Ê¹ÓÃÒÑÓĞ server\config\config.yaml
-) else (
-    copy /y "%OUT%\config\config.example.yaml" "%OUT%\config\config.yaml" >nul
-    echo    [ÌáÊ¾] ÎŞ config.yaml£¬ÒÑÓÃÊ¾ÀıÎÄ¼şÉú³É£¬²¿ÊğÇ°ÇëĞŞ¸ÄÊı¾İ¿âµÈÅäÖÃ
-)
-REM Éú²úÄ£Ê½£ºmode=product / debug=false / Òş²ØÈë¿ÚÇ°×º
-powershell -NoProfile -ExecutionPolicy Bypass -File "%ROOT%deploy\pack_config.ps1" "%OUT%\config\config.yaml" "%ADMIN_ENTRY%"
-if errorlevel 1 (
-    echo [¾¯¸æ] config Éú²ú»¯²¹¶¡Ê§°Ü£¬ÇëÊÖ¹¤°Ñ system.mode ¸ÄÎª product
-) else (
-    echo    config ÒÑÉú²ú»¯£ºmode=product / debug=false / Èë¿Ú=/%ADMIN_ENTRY%
-)
-REM Ç°¶Ë²úÎï·Åµ½Èë¿ÚÂ·¾¶ÏÂ£¨vite base=/%ADMIN_ENTRY%£©
-if not defined NOWEB (
-    xcopy /e /i /y /q "%ROOT%web\dist" "%OUT%\config\public\%ADMIN_ENTRY%\" >nul
-)
-
-echo == [4/4] ½»²æ±àÒë linux/amd64 ==
-pushd "%ROOT%server"
-set CGO_ENABLED=0
-set GOOS=linux
-set GOARCH=amd64
-go build -ldflags "-s -w" -o "%OUT%\hotgo" main.go || goto :err
-popd
 
 echo.
+echo [2/4] å‡†å¤‡è¿è¡Œé…ç½®å’Œæ—¥å¿—ç›®å½•
+xcopy "%SERVER%\config" "%OUT%\config\" /E /I /Y /Q >nul
+if errorlevel 1 goto :fail
+if not exist "%OUT%\config\config.yaml" (
+    copy /y "%OUT%\config\config.example.yaml" "%OUT%\config\config.yaml" >nul
+    if errorlevel 1 goto :fail
+)
+if exist "%OUT%\config\storage\cache" (
+    rd /s /q "%OUT%\config\storage\cache"
+    if errorlevel 1 goto :fail
+)
+if exist "%OUT%\config\storage\diskqueue" (
+    rd /s /q "%OUT%\config\storage\diskqueue"
+    if errorlevel 1 goto :fail
+)
+if not exist "%OUT%\config\storage\cache" mkdir "%OUT%\config\storage\cache"
+if errorlevel 1 goto :fail
+if not exist "%OUT%\config\storage\diskqueue" mkdir "%OUT%\config\storage\diskqueue"
+if errorlevel 1 goto :fail
+if not exist "%OUT%\logs" mkdir "%OUT%\logs"
+if errorlevel 1 goto :fail
+powershell -NoProfile -ExecutionPolicy Bypass -File "%ROOT%deploy\pack_config.ps1" -Path "%OUT%\config\config.yaml" -FrontendEnvPath "%WEB%\.env.production"
+if errorlevel 1 goto :fail
+
+echo.
+echo [3/4] åµŒå…¥å‰ç«¯å¹¶ç¼–è¯‘ Linux amd64
+pushd "%SERVER%"
+if errorlevel 1 goto :fail
+set "PACK_ATTEMPTED=1"
+go run ./tools/packfrontend "%WEB%\dist" "internal/packed/packed.go" "%WEB%\.env.production"
+if errorlevel 1 (
+    popd
+    goto :fail
+)
+if not exist "internal\packed\packed.go" (
+    echo [é”™è¯¯] GoFrame å‰ç«¯èµ„æºæ³¨å†Œæ–‡ä»¶æ²¡æœ‰ç”Ÿæˆã€‚
+    popd
+    goto :fail
+)
+set "CGO_ENABLED=0"
+set "GOOS=linux"
+set "GOARCH=amd64"
+go build -trimpath -ldflags "-s -w" -o "%OUT%\hotgo" .
+set "BUILD_ERROR=%ERRORLEVEL%"
+set "CGO_ENABLED="
+set "GOOS="
+set "GOARCH="
+del /q "internal\packed\packed.go" >nul 2>&1
+if exist "internal\packed\packed.go" (
+    echo [é”™è¯¯] æ— æ³•æ¸…ç†æ„å»ºæ—¶ç”Ÿæˆçš„èµ„æºæ³¨å†Œæ–‡ä»¶ã€‚
+    popd
+    goto :fail
+)
+popd
+if not "%BUILD_ERROR%"=="0" goto :fail
+
+echo.
+echo [4/4] ä½¿ç”¨ UPX å‹ç¼©å¹¶æ ¡éªŒ
+where upx.exe >nul 2>&1
+if not errorlevel 1 (
+    upx.exe --lzma -f "%OUT%\hotgo"
+    if errorlevel 1 goto :upx_failed
+    upx.exe -t "%OUT%\hotgo"
+    if errorlevel 1 goto :upx_failed
+    goto :upx_done
+)
+where wsl.exe >nul 2>&1
+if errorlevel 1 goto :upx_missing
+wsl.exe --exec sh -lc "command -v upx >/dev/null 2>&1"
+if errorlevel 1 goto :upx_missing
+set "WSL_OUT="
+for /f "delims=" %%P in ('wsl.exe --exec wslpath -a "%OUT%\hotgo" 2^>nul') do set "WSL_OUT=%%P"
+if not defined WSL_OUT goto :upx_missing
+wsl.exe --exec upx --lzma -f "%WSL_OUT%"
+if errorlevel 1 goto :upx_failed
+wsl.exe --exec upx -t "%WSL_OUT%"
+if errorlevel 1 goto :upx_failed
+
+goto :upx_done
+
+:upx_done
+echo.
 echo ============================================
-echo  ´ò°üÍê³É: %OUT%
-echo  ²¿Êğ·½Ê½: Õû¸ö build Ä¿Â¼ÉÏ´«ºóÖ´ĞĞ
-echo            cd build ^&^& chmod +x hotgo ^&^& ./hotgo
-echo  ºóÌ¨Èë¿Ú: http://·şÎñÆ÷IP:8000/%ADMIN_ENTRY%
-echo  Ç°Ì¨Ò³Ãæ: http://·şÎñÆ÷IP:8000/  ^(home^)
+echo æ‰“åŒ…å®Œæˆï¼š%OUT%
+echo å¯æ‰§è¡Œæ–‡ä»¶ï¼šhotgoï¼ˆLinux amd64ï¼Œå‰åç«¯ä»£ç å’Œå‰ç«¯èµ„æºåŒæ–‡ä»¶ï¼‰
+echo è¿è¡Œé…ç½®åŠå¯å†™æ•°æ®ä»ä½äº config\ å’Œ logs\
+echo Linux å¯åŠ¨ï¼šcd build ^&^& chmod +x hotgo ^&^& ./hotgo
+for %%I in ("%OUT%\hotgo") do echo æ–‡ä»¶å¤§å°ï¼š%%~zI å­—èŠ‚
 echo ============================================
 endlocal
 exit /b 0
 
-:err
+:build_frontend
+where node.exe >nul 2>&1
+if errorlevel 1 (
+    echo [é”™è¯¯] æ„å»ºå‰ç«¯éœ€è¦ Node.jsã€‚
+    exit /b 1
+)
+where npm >nul 2>&1
+if errorlevel 1 (
+    echo [é”™è¯¯] æ‰¾ä¸åˆ° npmï¼Œæ— æ³•æ‰§è¡Œå‰ç«¯æ„å»ºã€‚
+    exit /b 1
+)
+if not exist "%WEB%\node_modules\.bin\vite.cmd" (
+    where pnpm >nul 2>&1
+    if not errorlevel 1 (
+        call pnpm install --frozen-lockfile
+    ) else (
+        where npx >nul 2>&1
+        if errorlevel 1 (
+            echo [é”™è¯¯] ä¾èµ–æœªå®‰è£…ï¼Œä¸”æ‰¾ä¸åˆ° pnpm æˆ– npxã€‚
+            exit /b 1
+        )
+        call npx --yes pnpm@9 install --frozen-lockfile
+    )
+    if errorlevel 1 exit /b 1
+)
+pushd "%WEB%"
+if errorlevel 1 exit /b 1
+call npm run build
+set "FRONTEND_ERROR=%ERRORLEVEL%"
+popd
+if not "%FRONTEND_ERROR%"=="0" exit /b %FRONTEND_ERROR%
+exit /b 0
+
+:upx_failed
+echo [é”™è¯¯] UPX å‹ç¼©æˆ–å®Œæ•´æ€§æµ‹è¯•å¤±è´¥ã€‚
+goto :fail
+
+:upx_missing
+echo [é”™è¯¯] æ‰¾ä¸åˆ° UPXï¼šè¯·å°† upx.exe åŠ å…¥ PATHï¼Œæˆ–ç¡®ä¿ WSL ä¸­å¯è¿è¡Œ upxã€‚
+
+goto :fail
+
+:fail
+if defined PACK_ATTEMPTED if exist "%SERVER%\internal\packed\packed.go" del /q "%SERVER%\internal\packed\packed.go" >nul 2>&1
 echo.
-echo [´íÎó] ´ò°üÊ§°Ü£¬Çë¼ì²éÉÏ·½Êä³ö
-popd 2>nul
+echo [é”™è¯¯] æ‰“åŒ…å¤±è´¥ï¼›build è¾“å‡ºå·²ä¿ç•™ç”¨äºæ’æŸ¥ã€‚
 endlocal
 exit /b 1
