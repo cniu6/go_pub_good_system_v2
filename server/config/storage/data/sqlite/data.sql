@@ -5135,3 +5135,32 @@ INSERT INTO `hg_test_category` (`id`, `name`, `short_name`, `description`, `sort
 (4,	'系统搭建',	'X',	'',	40,	'',	1,	'2023-01-03 00:00:00',	'2023-01-03 00:00:00',	NULL);
 
 -- 2024-05-13 02:00:07
+
+-- 默认档位来自 YAML；数据库只存实际覆盖，重复升级不得恢复已删除的覆盖。
+
+INSERT INTO `hg_sys_api_rate_limit_revision` (`id`, `revision`, `updated_at`)
+SELECT 1, 1, datetime('now')
+WHERE NOT EXISTS (SELECT 1 FROM `hg_sys_api_rate_limit_revision` WHERE `id` = 1);
+
+-- 菜单通过名称补缺，子菜单 id 由数据库分配。
+INSERT INTO `hg_admin_menu` (`pid`, `level`, `tree`, `title`, `name`, `path`, `icon`, `type`, `redirect`, `permissions`, `permission_name`, `component`, `always_show`, `active_menu`, `is_root`, `is_frame`, `frame_src`, `keep_alive`, `hidden`, `affix`, `sort`, `remark`, `status`, `updated_at`, `created_at`)
+SELECT parent.`id`, parent.`level` + 1, COALESCE(parent.`tree`, '') || 'tr_' || parent.`id` || ' ', '访问限速', 'system_api_rate_limit', 'apiRateLimit', '', 2, '', '/apiRateLimit/get,/apiRateLimit/save', '访问限速', '/system/apiRateLimit/index', 1, '', 0, 0, '', 0, 0, 0, 50, '', 1, datetime('now'), datetime('now')
+FROM `hg_admin_menu` AS parent
+WHERE parent.`name` = 'System'
+  AND NOT EXISTS (SELECT 1 FROM `hg_admin_menu` WHERE `name` = 'system_api_rate_limit');
+
+-- manage 角色只关联新菜单；Casbin 仅授权指定方法和接口。
+INSERT INTO `hg_admin_role_menu` (`role_id`, `menu_id`)
+SELECT 2, menu.`id`
+FROM `hg_admin_menu` AS menu
+WHERE menu.`name` = 'system_api_rate_limit'
+  AND EXISTS (SELECT 1 FROM `hg_admin_role` AS role_row WHERE role_row.`id` = 2)
+  AND NOT EXISTS (SELECT 1 FROM `hg_admin_role_menu` WHERE `role_id` = 2 AND `menu_id` = menu.`id`);
+
+INSERT INTO `hg_admin_role_casbin` (`id`, `p_type`, `v0`, `v1`, `v2`, `v3`, `v4`, `v5`)
+SELECT COALESCE((SELECT MAX(`id`) + 1 FROM `hg_admin_role_casbin`), 1), 'p', 'manage', '/apiRateLimit/get', 'GET', '', '', ''
+WHERE NOT EXISTS (SELECT 1 FROM `hg_admin_role_casbin` WHERE `p_type` = 'p' AND `v0` = 'manage' AND `v1` = '/apiRateLimit/get' AND `v2` = 'GET');
+
+INSERT INTO `hg_admin_role_casbin` (`id`, `p_type`, `v0`, `v1`, `v2`, `v3`, `v4`, `v5`)
+SELECT COALESCE((SELECT MAX(`id`) + 1 FROM `hg_admin_role_casbin`), 1), 'p', 'manage', '/apiRateLimit/save', 'POST', '', '', ''
+WHERE NOT EXISTS (SELECT 1 FROM `hg_admin_role_casbin` WHERE `p_type` = 'p' AND `v0` = 'manage' AND `v1` = '/apiRateLimit/save' AND `v2` = 'POST');

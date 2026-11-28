@@ -25,6 +25,8 @@ func Admin(ctx context.Context, group *ghttp.RouterGroup) {
 	})
 
 	group.Group(simple.RouterPrefix(ctx, consts.AppAdmin), func(group *ghttp.RouterGroup) {
+		// 所有后台 HTTP API（含公开登录）先经过共享来源 IP 桶。
+		group.Middleware(service.Middleware().AdminRateLimitIP)
 		group.Bind(
 			common.Site, // 基础
 		)

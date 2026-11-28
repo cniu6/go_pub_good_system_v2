@@ -19,10 +19,12 @@ import (
 
 // Api 前台路由
 func Api(ctx context.Context, group *ghttp.RouterGroup) {
-	group.Bind(
-		apicommon.Site, // 健康检查，路径 /health
-	)
+	group.Group("/", func(group *ghttp.RouterGroup) {
+		group.Middleware(service.Middleware().ApiRateLimitIP)
+		group.Bind(apicommon.Site) // 健康检查，路径 /health
+	})
 	group.Group(simple.RouterPrefix(ctx, consts.AppApi), func(group *ghttp.RouterGroup) {
+		group.Middleware(service.Middleware().ApiRateLimitIP)
 		group.Bind(
 			pay.NewV1(), // 支付异步通知
 		)

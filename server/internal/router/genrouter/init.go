@@ -21,6 +21,7 @@ var (
 // Register 注册通过代码生成的后台路由
 func Register(ctx context.Context, group *ghttp.RouterGroup) {
 	group.Group(simple.RouterPrefix(ctx, consts.AppAdmin), func(group *ghttp.RouterGroup) {
+		group.Middleware(service.Middleware().AdminRateLimitIP)
 		if len(NoLoginRouter) > 0 {
 			group.Bind(NoLoginRouter...)
 		}

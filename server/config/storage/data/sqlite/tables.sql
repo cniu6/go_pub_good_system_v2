@@ -613,6 +613,64 @@ CREATE TABLE `hg_gen_curd_test` (                         -- 测试_代码生成
   "deleted_at" DATETIME                                   -- 删除时间
 );
 
+CREATE TABLE `hg_sys_api_rate_limit_rule` (
+  `id` INTEGER NOT NULL PRIMARY KEY AUTOINCREMENT, -- 主键
+  `app` TEXT NOT NULL,                              -- 应用类型
+  `method` TEXT NOT NULL,                           -- HTTP方法
+  `path` TEXT NOT NULL,                             -- 精确路由路径
+  `enabled` INTEGER NOT NULL DEFAULT 1,             -- 是否启用
+  `ip_rate` REAL DEFAULT NULL,                      -- 来源IP速率，空或0时继承
+  `ip_burst` INTEGER DEFAULT NULL,                  -- 来源IP突发容量，空或0时继承
+  `bucket_group` TEXT DEFAULT NULL,                 -- 令牌桶分组
+  `created_at` datetime DEFAULT NULL,               -- 创建时间
+  `updated_at` datetime DEFAULT NULL                -- 更新时间
+);
+CREATE TABLE `hg_sys_api_rate_limit_tier` (
+  `id` INTEGER NOT NULL PRIMARY KEY AUTOINCREMENT, -- 主键
+  `tier_key` TEXT NOT NULL,                       -- 档位标识
+  `name` TEXT NOT NULL,                           -- 档位名称
+  `rate` REAL DEFAULT NULL,                       -- 每秒补充令牌数，空或0时继承
+  `burst` INTEGER DEFAULT NULL,                   -- 令牌桶容量，空或0时继承
+  `super_admin` INTEGER NOT NULL DEFAULT 0,        -- 是否超管专用档位
+  `created_at` datetime DEFAULT NULL,             -- 创建时间
+  `updated_at` datetime DEFAULT NULL              -- 更新时间
+);
+CREATE TABLE `hg_sys_api_rate_limit_tier_rule` (
+  `id` INTEGER NOT NULL PRIMARY KEY AUTOINCREMENT, -- 主键
+  `tier_key` TEXT NOT NULL,                       -- 档位标识
+  `app` TEXT NOT NULL,                            -- 应用类型
+  `method` TEXT NOT NULL,                         -- HTTP方法
+  `path` TEXT NOT NULL,                           -- 精确路由路径
+  `rate` REAL DEFAULT NULL,                       -- 每秒补充令牌数，空或0时继承
+  `burst` INTEGER DEFAULT NULL,                   -- 令牌桶容量，空或0时继承
+  `created_at` datetime DEFAULT NULL,             -- 创建时间
+  `updated_at` datetime DEFAULT NULL              -- 更新时间
+);
+CREATE TABLE `hg_sys_api_rate_limit_role_binding` (
+  `id` INTEGER NOT NULL PRIMARY KEY AUTOINCREMENT, -- 主键
+  `role_id` INTEGER NOT NULL,                     -- 管理员角色ID
+  `tier_key` TEXT NOT NULL,                       -- 档位标识
+  `created_at` datetime DEFAULT NULL,             -- 创建时间
+  `updated_at` datetime DEFAULT NULL              -- 更新时间
+);
+CREATE TABLE `hg_sys_api_rate_limit_member_binding` (
+  `id` INTEGER NOT NULL PRIMARY KEY AUTOINCREMENT, -- 主键
+  `member_id` INTEGER NOT NULL,                   -- 管理员账号ID
+  `tier_key` TEXT NOT NULL,                       -- 档位标识
+  `created_at` datetime DEFAULT NULL,             -- 创建时间
+  `updated_at` datetime DEFAULT NULL              -- 更新时间
+);
+CREATE TABLE `hg_sys_api_rate_limit_revision` (
+  `id` INTEGER NOT NULL PRIMARY KEY,              -- 主键
+  `revision` INTEGER NOT NULL,                    -- 策略版本
+  `updated_at` datetime DEFAULT NULL              -- 更新时间
+);
+CREATE TABLE `hg_sys_api_rate_limit_settings` (
+  `id` INTEGER NOT NULL PRIMARY KEY,
+  `enabled` INTEGER DEFAULT NULL,
+  `trusted_proxies` TEXT DEFAULT NULL,
+  `updated_at` datetime DEFAULT NULL
+);
 CREATE INDEX `hg_addon_hgexample_tenant_order_order_sn` ON `hg_addon_hgexample_tenant_order` (`order_sn`);
 CREATE INDEX `hg_addon_hgexample_tenant_order_member_id` ON `hg_addon_hgexample_tenant_order` (`user_id`);
 CREATE INDEX `hg_addon_hgexample_tenant_order_merchant_id` ON `hg_addon_hgexample_tenant_order` (`merchant_id`);
@@ -654,3 +712,10 @@ CREATE UNIQUE INDEX `hg_sys_serve_license_appid` ON `hg_sys_serve_license` (`app
 CREATE INDEX `hg_sys_serve_log_member_id` ON `hg_sys_serve_log` (`level_format`);
 CREATE INDEX `hg_sys_serve_log_traceid` ON `hg_sys_serve_log` (`trace_id`);
 CREATE INDEX `hg_sys_sms_log_mobile` ON `hg_sys_sms_log` (`mobile`);
+CREATE UNIQUE INDEX `uk_hg_sys_api_rate_limit_rule_app_method_path` ON `hg_sys_api_rate_limit_rule` (`app`, `method`, `path`);
+CREATE UNIQUE INDEX `uk_hg_sys_api_rate_limit_tier_tier_key` ON `hg_sys_api_rate_limit_tier` (`tier_key`);
+CREATE UNIQUE INDEX `uk_hg_sys_api_rate_limit_tier_rule_tier_app_method_path` ON `hg_sys_api_rate_limit_tier_rule` (`tier_key`, `app`, `method`, `path`);
+CREATE UNIQUE INDEX `uk_hg_sys_api_rate_limit_role_binding_role_id` ON `hg_sys_api_rate_limit_role_binding` (`role_id`);
+CREATE INDEX `idx_hg_sys_api_rate_limit_role_binding_tier_key` ON `hg_sys_api_rate_limit_role_binding` (`tier_key`);
+CREATE UNIQUE INDEX `uk_hg_sys_api_rate_limit_member_binding_member_id` ON `hg_sys_api_rate_limit_member_binding` (`member_id`);
+CREATE INDEX `idx_hg_sys_api_rate_limit_member_binding_tier_key` ON `hg_sys_api_rate_limit_member_binding` (`tier_key`);

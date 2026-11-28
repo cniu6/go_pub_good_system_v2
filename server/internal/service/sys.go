@@ -114,6 +114,20 @@ type (
 		// ClusterSync 集群同步
 		ClusterSync(ctx context.Context, message *gredis.Message)
 	}
+	ISysApiRateLimit interface {
+		// Init 初始化 API 限速配置与策略快照
+		Init(ctx context.Context) error
+		// CheckIP 按应用、路由和可信代理解析后的来源信息执行 IP 维度限速
+		CheckIP(ctx context.Context, app, method, path, remoteIP, forwardedFor string) (*model.ApiRateLimitDecision, error)
+		// CheckAdminIdentity 执行后台管理员账号维度的身份限速
+		CheckAdminIdentity(ctx context.Context, user *model.Identity, method, path string) (*model.ApiRateLimitDecision, error)
+		// GetSnapshot 获取后台管理策略快照
+		GetSnapshot(ctx context.Context) (*model.ApiRateLimitSnapshot, error)
+		// SaveSnapshot 校验并事务保存后台策略
+		SaveSnapshot(ctx context.Context, in *model.ApiRateLimitOverrides) error
+		// ClusterSync 响应集群策略版本更新
+		ClusterSync(ctx context.Context, message *gredis.Message)
+	}
 	ISysCron interface {
 		StartCron(ctx context.Context)
 		// Delete 删除
@@ -411,6 +425,7 @@ var (
 	localSysAttachment     ISysAttachment
 	localSysBlacklist      ISysBlacklist
 	localSysConfig         ISysConfig
+	localSysApiRateLimit   ISysApiRateLimit
 	localSysCron           ISysCron
 	localSysCronGroup      ISysCronGroup
 	localSysCurdDemo       ISysCurdDemo
@@ -482,6 +497,17 @@ func SysConfig() ISysConfig {
 
 func RegisterSysConfig(i ISysConfig) {
 	localSysConfig = i
+}
+
+func SysApiRateLimit() ISysApiRateLimit {
+	if localSysApiRateLimit == nil {
+		panic("implement not found for interface ISysApiRateLimit, forgot register?")
+	}
+	return localSysApiRateLimit
+}
+
+func RegisterSysApiRateLimit(i ISysApiRateLimit) {
+	localSysApiRateLimit = i
 }
 
 func SysCron() ISysCron {

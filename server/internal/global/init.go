@@ -61,6 +61,12 @@ func Init(ctx context.Context) {
 	// 加载超管数据
 	service.AdminMember().LoadSuperAdmin(ctx)
 
+	// 限速策略必须在请求服务启动前完成加载；缺少升级表时明确阻止服务启动。
+	if err := service.SysApiRateLimit().Init(ctx); err != nil {
+		g.Log().Fatalf(ctx, "初始化 API 限速策略失败：%+v", err)
+		return
+	}
+
 	// 订阅集群同步
 	SubscribeClusterSync(ctx)
 }

@@ -15,6 +15,12 @@ type (
 	IMiddleware interface {
 		// AdminAuth 后台鉴权中间件
 		AdminAuth(r *ghttp.Request)
+		// AdminLoginRateLimit 兼容旧注册入口并委托统一限速策略
+		AdminLoginRateLimit(r *ghttp.Request)
+		// AdminRateLimitIP 按来源 IP 限制后台 HTTP API
+		AdminRateLimitIP(r *ghttp.Request)
+		// ApiRateLimitIP 按来源 IP 限制普通 API
+		ApiRateLimitIP(r *ghttp.Request)
 		// ApiAuth API鉴权中间件
 		ApiAuth(r *ghttp.Request)
 		// HomeAuth 前台页面鉴权中间件

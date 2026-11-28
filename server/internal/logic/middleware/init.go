@@ -130,7 +130,6 @@ func (s *sMiddleware) DemoLimit(r *ghttp.Request) {
 	r.Middleware.Next()
 }
 
-// Addon 插件中间件
 func (s *sMiddleware) Addon(r *ghttp.Request) {
 	var ctx = r.Context()
 
@@ -160,7 +159,14 @@ func (s *sMiddleware) Addon(r *ghttp.Request) {
 	}
 
 	contexts.SetAddonName(ctx, sk.Name)
-	r.Middleware.Next()
+	switch contexts.GetModule(ctx) {
+	case consts.AppAdmin:
+		s.AdminRateLimitIP(r)
+	case consts.AppApi:
+		s.ApiRateLimitIP(r)
+	default:
+		r.Middleware.Next()
+	}
 }
 
 // DeliverUserContext 将用户信息传递到上下文中

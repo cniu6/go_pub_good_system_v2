@@ -42,9 +42,11 @@ func (s *sMiddleware) AdminAuth(r *ghttp.Request) {
 		return
 	}
 
-	// 不需要验证权限的路由地址
+	// 不需要验证权限的路由仍然受管理员身份额度限制。
 	if s.IsExceptAuth(ctx, consts.AppAdmin, path) {
-		r.Middleware.Next()
+		if applyAdminIdentityRateLimit(r) {
+			r.Middleware.Next()
+		}
 		return
 	}
 
@@ -55,5 +57,8 @@ func (s *sMiddleware) AdminAuth(r *ghttp.Request) {
 		return
 	}
 
+	if !applyAdminIdentityRateLimit(r) {
+		return
+	}
 	r.Middleware.Next()
 }

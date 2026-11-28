@@ -26,6 +26,7 @@ func SubscribeClusterSync(ctx context.Context) {
 		consts.ClusterSyncSysconfig:     service.SysConfig().ClusterSync,             // 系统配置
 		consts.ClusterSyncSysBlacklist:  service.SysBlacklist().ClusterSync,          // 系统黑名单
 		consts.ClusterSyncSysSuperAdmin: service.AdminMember().ClusterSyncSuperAdmin, // 超管
+		consts.ClusterSyncApiRateLimit:  service.SysApiRateLimit().ClusterSync,      // API限速策略
 	})
 
 	if err != nil {

@@ -135,6 +135,9 @@ router:
   admin:
     # 前缀
     prefix: "/admin"
+    # 兼容已有部署：仅在 rateLimit.trustedProxies 未配置时读取旧代理列表。
+    # loginRateLimit:
+    #   trustedProxies: []
     # 不需要验证登录的路由地址
     exceptLogin: [
       "/sms/send",              # 短信验证码
@@ -172,6 +175,41 @@ router:
     # 不需要验证登录的路由地址
     exceptLogin: [ ]
 
+
+# 全 API 分层限速：Redis/Lua 共享令牌桶；Redis 故障时受限请求返回 503
+rateLimit:
+  enabled: true
+  # 默认仅使用 TCP 连接来源；只填写实际可信代理源地址或 CIDR
+  trustedProxies: []
+  defaults:
+    admin:
+      ip: { rate: 20, burst: 40 }
+      identity: { rate: 5, burst: 10 }
+      superAdmin: { rate: 20, burst: 40 }
+    api:
+      ip: { rate: 10, burst: 20 }
+  tiers:
+    - key: "standard"
+      name: "普通管理员"
+      rate: 5
+      burst: 10
+    - key: "super"
+      name: "超管"
+      rate: 20
+      burst: 40
+      superAdmin: true
+  # 后台账号和手机登录共享 IP 桶：初始突发 10 次，之后每 6 秒补充 1 次
+  routes:
+    - app: "admin"
+      method: "POST"
+      path: "/site/accountLogin"
+      bucketGroup: "admin-login"
+      ip: { rate: 0.1666666667, burst: 10 }
+    - app: "admin"
+      method: "POST"
+      path: "/site/mobileLogin"
+      bucketGroup: "admin-login"
+      ip: { rate: 0.1666666667, burst: 10 }
 
 # 缓存驱动
 cache:
