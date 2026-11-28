@@ -14,7 +14,7 @@
 
 ### 启动流程
 
-HotGo 入口文件->隐式注入(hotgo/addons/modules)->注册所有插件->初始化已安装的插件->写入路由组->根据 HotGo 正常的开发和访问流程去开发访问插件
+`server/main.go` 显式导入 `hotgo/addons/modules`，各插件包在初始化时注册 `Module`；HTTP 启动阶段由模块管理器筛选已安装插件，再调用其 `Start` 注册路由。插件包进入程序不等于已安装或已启用，生命周期见 `server/internal/library/addons/`。
 
 
 ### 目录结构

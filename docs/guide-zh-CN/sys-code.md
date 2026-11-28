@@ -183,29 +183,29 @@ INSERT INTO `hg_test_table` (`id`, `category_id`, `title`, `description`, `conte
 2、创建生成配置
 - 登录HotGo后台 -> 开发工具 -> 代码生成 -> 找到立即生成按钮并打开，选择和填写如下参数：
 
-![生成添加演示图](images/sys-code-add.png)
+![代码生成参数窗口](images/code/curd-add.png)
 
 
 3、自定义配置
 - 确认配置无误后，点击生成配置会自动跳转到生成配置页面，如下：
   
-![生成配置页面](images/sys-code-config-init.png)
+![CRUD 生成配置页面](images/code/curd-init.png)
 
 - 你可以在该页面点击`预览代码`查看生成的内容，如果无需调整亦可以直接点击`提交生成`，以下是预览代码效果：
 
-![生成预览](images/sys-code-preview.png)
+![生成代码预览](images/code/curd-preview.png)
 
 - 如果你对默认的生成配置不满意，可以根据页面表单提示，自定义表格属性和字段属性
 
 - 这里假设我们要一个关联表，让表`hg_test_table`字段`category_id`去关联 表`hg_test_category`字段`id`，我们可以这样做：
 
-![生成关联配置](images/sys-code-config-join.png)
+![选择关联表](images/code/join-add.png)
 
 
 - 如果你想调整主表每列字段的显示方式，可以点击上方导航栏中的 [主表字段] 进行调整
 - 这里我们不做任何调整直接进入下一步。目的是为了后续演示对最终生成结果不满意的再次调整方案
 
-![生成关联配置](images/sys-code-master.png)
+![主表字段配置](images/code/curd-fields.png)
 
 4、以上内容都已配置无误后，点击提交生成即可。
 
@@ -215,7 +215,7 @@ INSERT INTO `hg_test_table` (`id`, `category_id`, `title`, `description`, `conte
 
 - 接下来让我们看看生成的表格页面，效果如下：
 
-![生成测试表格页面](images/sys-code-list.png)
+![生成的 CRUD 列表](images/code/curd-list.png)
 
 
 5、假设我们对生成结果不满意，有新的优化需求如下：
@@ -227,35 +227,35 @@ INSERT INTO `hg_test_table` (`id`, `category_id`, `title`, `description`, `conte
 
 1. 点击上方导航栏[主表字段]，调整字段选项：
 
-![修改主表配置](images/sys-code-master-save.png)
+![主表字段设置](images/code/curd-fields.png)
 
 
 2. 点击上方导航栏[关联表]，调整字段选项：
 
-![修改关联表配置](images/sys-code-config-join-save.png)
+![关联表字段设置](images/code/join-fields2.png)
 
 
 3. 返回[基本信息]，勾选强制覆盖，然后点击`预览代码`，确认生成代码无误后点击`提交生成`
 
-![强制覆盖并提交生成](images/sys-code-config-post.png)
+> 勾选强制覆盖前应核对预览中的每个目标文件，避免覆盖手工维护的业务实现。
 
 
 - 生成完成刷新页面后，再次来到`测试表格`，发现表格已经调整到了我们预期效果
 
 1. 列表效果：
 
-![最终列表效果](images/sys-code-list-ok.png)
+![最终列表效果](images/code/curd-list.png)
 
 2. 编辑表单效果
 
-![最终编辑表单效果](images/sys-code-list-edit-ok.png)
+- 编辑表单的控件和校验由主表字段设置决定；本指南使用上面的字段配置示意图说明该步骤。
 
    
 - 至此生成增删改查列表示例结束！
 
 ### 生成树形表格
 
-待写。
+树表生成流程与字段要求已有独立说明，请参阅[生成树型 CRUD](code-tree.md)。
 
 ### 多数据库使用
 
@@ -321,31 +321,24 @@ hggen:
 
 ### 自定义生成模板
 
-> 系统内置了两组CURD生成模板，请参考[生成模板配置](sys-code.md#生成模板配置)。default：是默认的生成到主模块下；addon：是默认生成到指定的插件下
+> CRUD 主模块和插件模板可按分组在 `server/config/generate/default/curd/` 配置；后台生成设置详见[代码生成总览](sys-code.md#生成模板配置)。
 
-- HotGo允许你新建新的模板分组来满足你的需求，模板可根据现有模板基础拷贝一份出来做改造，默认模板目录：[server/config/generate/default](../../server/config/generate/default)
+- HotGo允许你新建新的模板分组来满足你的需求，模板可根据现有模板基础拷贝一份出来做改造。默认模板目录为 `server/config/generate/default/`，模板配置说明见[生成模板开发](code-template-dev.md)。
 
 
 
 ### 内置gf-cli
 
-> 为了确保生成代码的依赖稳定性，在面对`gf`版本更新可能导致向下不兼容情况时，HotGo将`gf-cli`工具内置到系统中并进行在线执行调整，从而提供更可靠和一致的生成代码功能。
+> HotGo 将所需 GoFrame CLI 生成命令集成在 `server/internal/library/hggen/internal/cmd/`，并从 `server/config/hack/config.yaml` 读取 DAO/Service 配置。这与后台按数据库表和 `hggen.application.crud.templates` 生成整套 CRUD 的流程不同。
 
-- 后续我们也将开放在线运行`gf gen ...`功能。在做插件开发时也会支持到在线生成插件下的service接口，这将会使得插件开发更加方便
+- `gf gen ctrl`、`gf gen service`、`gf gen dao` 的职责和边界见[业务代码生成说明](code-business.md)。
 
 
+### 定制内置 gf-cli
 
-### 指定gf-cli版本
+HotGo 集成的 CLI 实现位于 `server/internal/library/hggen/internal/`，其中包含适配 HotGo 模块路径和生成流程的代码。若确需升级或定制，应先确认 `server/go.mod` 中 GoFrame 版本及目标版本的兼容性，再对照当前集成代码与上游版本逐项评估差异。
 
-> HotGo多数情况下会和最新版本的gf-cli保持同步，如果更新不及时或你不想使用最新版本的gf-cli来生成代码，可以找到自己想要的版本进行替换即可。
-
-- 下面大致做一些替换步骤说明：
-
-1. 打开https://github.com/gogf/gf，找到你想要使用的版本`clone`下来
-2. 将`clone`代码中`gf/cmd/gf/internal/`目录覆盖到`server/internal/library/hggen/internal`
-3. 将覆盖过来的目录文件中引入包名`github.com/gogf/gf/cmd/gf/v2/`批量改为`hotgo/internal/library/hggen/`
-4. 运行`go mod tidy`
-5. 运行`go run main.go`，如果没有报错，那么恭喜你已经完成了。如果有报错一般都是版本差异带来的影响，需要根据情况自行调整
+不要直接用上游 `gf/cmd/gf/internal/` 整目录覆盖 HotGo 集成目录，也不要批量替换导入路径；这会覆盖项目适配代码。修改后按目标命令验证生成结果，并先在可回滚的测试分支或临时项目数据上检查，不要对业务生成目录盲目执行清理/覆盖。
 
 
 

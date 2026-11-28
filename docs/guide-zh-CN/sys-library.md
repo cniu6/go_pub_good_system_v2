@@ -6,8 +6,8 @@
 - 请求上下文
 - JWT
 - 数据字典
-- 地理定位（待写）
-- 通知（待写）
+- 地理定位
+- 通知
 
 
 ### 缓存驱动
@@ -308,11 +308,25 @@ func (s *sAdminPost) Option(ctx context.Context) (opts []*model.Option, err erro
 - 内置字典ID都是小于0的int64类型。枚举字典以20000开头，如：-200001381053496；方法字典以30000开头，如：-30000892528327；开头以外数字是根据数据选项的`key`值进行哈希算法得出
 
 ### 地理定位
-```go
-// 待写
-```
+
+实现入口位于 `server/internal/library/location/`，按需求选择 IP 归属地、地区编码解析或地址解析能力：
+
+- `GetLocation(ctx, ip)` 先校验 IP，再对公网地址查询并缓存结果；本地 IP 不进行归属地查询。`system.ipMethod` 为 `whois` 时使用远程 Whois 服务，其他值（默认 `cz88`）使用本地 `config/ip/qqwry-utf8.dat` 数据文件。
+- `WhoisLocation` 访问第三方免费接口，设置 10 秒超时并在非成功状态下重试；部署时需确认网络和服务可用性。`Cz88Find` 依赖本地 IP 库文件。
+- `GetPublicIP` 获取公网地址，远程查询失败时尝试备用服务；`GetLocalIP` 获取服务器网卡上的内网地址。
+- `GetClientIp` 优先读取 `X-Forwarded-For` 的最后一跳。只有反向代理会可信地追加该头时才应据此判断客户端 IP；应用直接暴露公网时，整个头都可能由客户端伪造，应使用连接地址或配置可信代理链。
+- `ParseSimpleRegion(ctx, id)` 按地区 ID 查询省/市/区名称并补齐上级名称；`ParseRegion(ctx, province, city, county)` 按编码解析指定层级，数据来源为地区表。
+- `ParseAddress(ctx, address, key)` 调用高德地理编码接口，返回省、市、区名称和可解析的地区编码；调用方需提供有效的高德 Key。
+
+可从 [`location.go`](../../server/internal/library/location/location.go)、[`region.go`](../../server/internal/library/location/region.go) 和 [`geocode.go`](../../server/internal/library/location/geocode.go) 查看具体实现与参数。
 
 ### 通知
-```go
-// 待写
-```
+
+通知、公告、私信共用后台消息逻辑，并由类型区分展示与收件规则：
+
+- API 契约位于 `server/api/admin/notice/notice.go`，Controller 将请求转给 `service.AdminNotice()`；主要业务实现在 `server/internal/logic/admin/notice.go`。
+- 管理端可分别创建通知、公告和私信；私信需指定接收人。创建后服务端通过 WebSocket `notice` 事件推送：私信发给指定用户，通知/公告广播。
+- 当前消息接口包括拉取未读消息、分页查看我的消息、单条标记已读和按类型全部已读；未读数分别返回通知、公告、私信计数。
+- 前端 API 封装位于 `web/src/api/apply/notice.ts`，Pinia 列表和未读数由 `web/src/store/modules/notification.ts` 管理；WebSocket 消息经 `web/src/utils/websocket/registerMessage.ts` 转入 Store。消息类型和展示解析见 `web/src/enums/systemMessageEnum.ts`。
+
+WebSocket 连接及消息处理细节另见[WebSocket 服务端](sys-websocket-server.md)和[WebSocket 客户端](sys-websocket-client.md)。

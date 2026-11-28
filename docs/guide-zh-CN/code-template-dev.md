@@ -1,59 +1,24 @@
-## 生成模板开发
+## 生成模板与 CLI 开发
 
-### 自定义生成模板
+HotGo 同时提供后台业务 CRUD 模板和 GoFrame CLI 生成命令。两者的入口、输入和产物不同；业务生成配置见[代码生成总览](sys-code.md)，CLI 能力边界见[业务代码生成说明](code-business.md)。
 
-- HotGo允许你新建新的模板分组来满足你的需求，模板可根据现有模板基础拷贝一份出来做改造，默认模板目录：[server/config/generate/default](../../server/config/generate/default)
+### 后台业务模板
 
-- 系统内置了两组CURD生成模板，请参考[生成模板配置](sys-code.md#生成模板配置)。default：是默认的生成到主模块下；addon：是默认生成到指定的插件下
+- CRUD 主模块/插件模板默认位于 `server/config/generate/default/curd/`，插件脚手架模板位于 `server/config/generate/default/addon/`。
+- 模板分组、输入/输出路径及前端目标路径由 `hggen` 配置决定；修改前检查 `server/config/config.yaml` 中实际生效的 `hggen.application` 配置和相邻模板。
+- `server/internal/library/hggen/views/` 中的 `curd_generate_*.go` 是生成器实现代码，不是可直接修改的业务模板目录；可配置模板位于 `server/config/generate/`。
+- 生成涉及主模块、插件、菜单权限或已有文件覆盖时，先在后台预览生成内容并检查目标路径/覆盖选项，避免覆盖用户业务实现。
 
+### GoFrame CLI 命令
 
+HotGo 的 CLI 集成实现位于 `server/internal/library/hggen/internal/cmd/`，DAO/Service 默认值和配置读取位于 `server/internal/library/hggen/`。项目配置通过 `server/config/hack/config.yaml` 的 `gfcli.gen.dao` 与 `gfcli.gen.service` 管理。
 
-### 内置gf-cli
+- `gf gen dao`：按数据库配置生成 DAO、DO 和 Entity。
+- `gf gen ctrl`：根据 API 定义生成 Controller/SDK 辅助代码。
+- `gf gen service`：从 Logic 包生成 Service 接口文件。
 
-- 为了确保生成代码的依赖稳定性，在面对`gf`版本更新可能导致向下不兼容情况时，HotGo将`gf-cli`工具内置到系统中并进行在线执行调整，从而提供更可靠和一致的生成代码功能。
+关于各命令的输入、输出及其不能替代的业务工作，见[业务代码生成说明](code-business.md)。定制或升级集成代码时，先比对当前 HotGo 版本与目标 GoFrame 版本，再检查依赖和生成结果；不要无差别覆盖 `internal/library/hggen/internal/`。
 
-- 后续我们也将开放在线运行`gf gen ...`功能。在做插件开发时也会支持到在线生成插件下的service接口，这将会使得插件开发更加方便
+### 数据库驱动
 
-
-
-### 指定gf-cli版本
-
-- HotGo多数情况下会和最新版本的gf-cli保持同步，如果更新不及时或你不想使用最新版本的gf-cli来生成代码，可以找到自己想要的版本进行替换即可。
-
-- 下面大致做一些替换步骤说明：
-
-1. 打开`github.com/gogf/gf` 找到你想要使用的版本`clone`下来
-2. 将`clone`代码中`gf/cmd/gf/internal/`目录覆盖到`server/internal/library/hggen/internal`
-3. 将覆盖过来的目录文件中引入包名`github.com/gogf/gf/cmd/gf/v2/`批量改为`hotgo/internal/library/hggen/`
-4. 运行`go mod tidy`
-5. 运行`go run main.go`，如果没有报错，那么恭喜你已经完成了。如果有报错一般都是版本差异带来的影响，需要根据情况自行调整
-
-
-
-### 指定数据库驱动
-
-> HotGo默认使用mysql驱动，如果你想用其他数据库驱动打开下方文件中注释即可，目前已支持mysql、pgsql
-
-- 修改文件路径：[server/internal/library/hggen/internal/cmd/cmd_gen_dao.go](../../server/internal/library/hggen/internal/cmd/cmd_gen_dao.go)
-
-```go
-package cmd
-
-import (
-	//_ "github.com/gogf/gf/contrib/drivers/clickhouse/v2"
-	//_ "github.com/gogf/gf/contrib/drivers/mssql/v2"
-	_ "github.com/gogf/gf/contrib/drivers/mysql/v2"
-	//_ "github.com/gogf/gf/contrib/drivers/oracle/v2"
-	_ "github.com/gogf/gf/contrib/drivers/pgsql/v2"
-	//_ "github.com/gogf/gf/contrib/drivers/sqlite/v2"
-
-	"hotgo/internal/library/hggen/internal/cmd/gendao"
-)
-
-type (
-	cGenDao = gendao.CGenDao
-)
-
-```
-
-修改完成后运行`go mod tidy`
+代码生成数据库驱动由 `server/internal/library/hggen/internal/cmd/cmd_gen_dao.go` 的显式导入控制。当前启用的驱动以该文件和 `server/go.mod` 为准；变更时一并核对依赖、连接配置和生成结果。

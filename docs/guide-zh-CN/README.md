@@ -40,12 +40,13 @@
 
 #### 生成代码
 - [使用前提](code-start.md)
+- [代码生成总览](sys-code.md)
 - [数据库](sys-db.md)
 - [生成配置](code-config.md)
 - [生成CURD](code-curd.md)
 - [生成关联表CURD](code-curd-join.md)
 - [生成树型CURD](code-tree.md)
-- [生成业务模板](code-business.md)
+- [业务代码生成与 CLI](code-business.md)
 - [生成模板开发](code-template-dev.md)
 - [生成常见问题](code-help.md)
 

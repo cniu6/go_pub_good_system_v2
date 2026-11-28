@@ -22,7 +22,6 @@ type Skeleton struct {
     Author      string      `json:"author"`      // 作者
     Version     string      `json:"version"`     // 版本号
     RootPath    string      `json:"rootPath"`    // 根路径
-    View        *gview.View `json:"view"`        // 模板引擎
 }
 
 func (s *Skeleton) GetModule() Module {
@@ -82,5 +81,5 @@ func test(ctx context.Context)  {
 - 更多辅助方法请参考插件功能库：server/internal/library/addons
 
 #### 插件路由规则
-- 如果你不喜欢现在的路由风格，可以自行调整。修改位置在：\server\internal\library\addons\addons.go的RouterPrefix方法。 
-- 注意调整后如web前端页面中如有之前的路由风格也需同步修改。
+
+`addons.RouterPrefix(ctx, app, name)` 根据 `router.<app>.prefix` 配置和插件名生成路由前缀；默认效果为 `/<应用前缀>/<插件名>`。确需调整时，先核对 `server/internal/library/addons/addons.go` 的调用方与配置，再同步检查前端 API 和菜单配置，避免后端、前端前缀不一致。

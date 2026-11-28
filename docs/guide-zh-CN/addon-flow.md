@@ -28,7 +28,7 @@
 
 
 2、创建插件完毕重启服务端后，插件管理中会出现你新创建的插件信息。操作栏有几个按钮，在此进行说明
-- 安装：会自动执行 server/hgexample/main.go 文件中的Install方法，方法中的具体逻辑默认为空，可以根据实际情况自行配置。如生成后台菜单、生成插件配置表初始化数据、迁移home页面、web项目文件等。
+- 安装：插件管理调用 `server/internal/library/addons/install.go` 的安装流程，在写入安装记录的事务中执行 `server/addons/hgexample/main.go` 的 `Install(ctx)`。示例回调默认为空；菜单、配置或数据初始化等操作需由插件明确实现，安装记录成功也不代表自动生成菜单。
 ```go
 // Install 安装模块
 func (m *module) Install(ctx context.Context) (err error) {
@@ -37,7 +37,7 @@ func (m *module) Install(ctx context.Context) (err error) {
 }
 ```
 
-- 更新：会自动执行 server/hgexample/main.go 文件中的Upgrade方法，方法中的具体逻辑默认为空，可以根据实际情况自行配置。
+- 更新：仅已安装插件可更新。系统在事务中更新插件版本记录并调用 `server/addons/hgexample/main.go` 的 `Upgrade(ctx)`；数据库变更等升级逻辑需在回调中实现。
 ```go
 // Upgrade 更新模块
 func (m *module) Upgrade(ctx context.Context) (err error) {
@@ -46,7 +46,7 @@ func (m *module) Upgrade(ctx context.Context) (err error) {
 }
 ```
 
-- 卸载：会自动执行 server/hgexample/main.go 文件中的UnInstall方法，方法中的具体逻辑默认为空，可以根据实际情况自行配置。如会清除所有的数据表和已安装的信息等。
+- 卸载：仅已安装插件可卸载。系统在事务中将安装状态改为未安装并调用 `server/addons/hgexample/main.go` 的 `UnInstall(ctx)`；系统不会自动删除插件数据表或清理业务数据，是否保留/清理由回调逻辑明确决定。
 ```go
 // UnInstall 卸载模块
 func (m *module) UnInstall(ctx context.Context) (err error) {
@@ -163,6 +163,8 @@ func (s *sSysAddonsConfig) UpdateConfigByGroup(ctx context.Context, in sysin.Upd
 
 ### 访问路径
 
+路径示例按默认应用前缀列示；实际前缀由 `router.<应用>.prefix` 与插件路由中的 `addons.RouterPrefix(ctx, app, name)` 决定，访问路径应以运行配置和路由绑定为准。
+
 #### 后台插件访问路径
 
 ```
@@ -189,7 +191,7 @@ func (s *sSysAddonsConfig) UpdateConfigByGroup(ctx context.Context, in sysin.Upd
 ```
 
 - 对应控制器路径：`server/addons/hgexample/controller/home/index.go`
-- 对应模板路径：`server/addons/hgexample/config/public/template`
+- 默认模板路径：`server/config/addons/hgexample/template`（由插件资源路径配置决定）
 
 #### 静态资源插件访问路径
 
@@ -198,19 +200,13 @@ func (s *sSysAddonsConfig) UpdateConfigByGroup(ctx context.Context, in sysin.Upd
 如：127.0.0.1:8000/addons/hgexample/default
 ```
 
-- 对应资源路径：`server/addons/hgexample/config/public`
+- 默认静态资源路径：`server/config/addons/hgexample/public/`；映射前缀默认为 `/addons/hgexample`，实际资源根目录由 `system.addonsResourcePath` 决定。
 
 
-#### Websocket插件访问路径
+#### WebSocket 插件接入
 
-```
-// IP+端口或域名/socket/插件名称/API路径
-如：127.0.0.1:8000/socket/hgexample/index/test
-```
-
-- 对应控制器路径：`server/addons/hgexample/controller/socket/index.go`
-
+WebSocket 建连前缀由 `router.websocket.prefix` 配置和插件名共同决定。插件路由入口见 `server/addons/hgexample/router/websocket.go`；连接消息处理函数位于 `server/addons/hgexample/controller/websocket/`，并通过 `ws.RegisterMsg` 注册事件。它不是普通的 `/socket/<插件名>/<controller>` HTTP Controller 路径。
 
 ### 数据迁移
 
-- 可以将数据迁移逻辑写进server/xxx插件/main.go 文件中的Install方法中，并遵循系统规范进行数据安装
+- 可在 `server/addons/hgexample/main.go` 的 `Install(ctx)` 中实现插件首次安装所需的数据初始化；升级迁移应放在 `Upgrade(ctx)`。两个回调由插件管理流程调用，具体事务和数据保留要求以 `server/internal/library/addons/install.go` 为准。
