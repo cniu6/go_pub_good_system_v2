@@ -1,7 +1,7 @@
 # HotGo 全 API 分层限速设计规格
 
 - 日期：2026-11-27
-- 状态：已按用户授权进入实施（无需阶段审批）
+- 状态：已实现（提交 `a83e3e7`，实施计划见 `docs/plans/2026-11-27-api-rate-limit-implementation-plan.md`）
 - 范围：HotGo HTTP 后台管理 API 与普通 API；包括配置默认、后台策略维护、Redis 共享限流状态和集群热更新。
 
 ## 1. 背景与目标

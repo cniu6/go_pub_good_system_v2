@@ -47,7 +47,7 @@ description: 了解 HotGo 系统架构、功能归属、服务启动/请求/关�
 
 `web 页面/API 请求 → server/api 契约与路由 → internal/controller → internal/service → internal/logic → internal/dao → 数据库或外部服务`。
 
-请求还可能经过全局 hooks、中间件、应用专属鉴权和响应处理。并非每个请求都经过每一层：例如公开回调、静态资源或 WebSocket 有独立入口。定位缺陷时从实际 URL/协议入口和路由绑定开始，逐步确认经过的分支与数据，再判定应改的拥有层。
+后台与普通 API 路由组先消耗来源 IP 令牌桶，后台接口在 `AdminAuth` 完成权限校验后再消耗管理员身份桶。请求还可能经过全局 hooks、中间件、应用专属鉴权和响应处理。并非每个请求都经过每一层：例如公开回调、静态资源或 WebSocket 有独立入口。定位缺陷时从实际 URL/协议入口和路由绑定开始，逐步确认经过的分支与数据，再判定应改的拥有层。
 
 ### 插件注册与生命周期
 
@@ -70,7 +70,7 @@ description: 了解 HotGo 系统架构、功能归属、服务启动/请求/关�
 先从[指南目录](../../../docs/guide-zh-CN/README.md)按主题进入；指南用于解释功能和流程，代码行为以当前实现为准，代码规范以[根目录 `AGENTS.md`](../../../AGENTS.md)为准。
 
 - **系统与运行**：[目录结构](../../../docs/guide-zh-CN/sys-catalog.md)、[环境搭建](../../../docs/guide-zh-CN/start-environment.md)、[安装](../../../docs/guide-zh-CN/start-installation.md)、[生产部署](../../../docs/guide-zh-CN/start-deploy.md)、[常见问题](../../../docs/guide-zh-CN/start-issue.md)。
-- **请求与基础设施**：[权限](../../../docs/guide-zh-CN/sys-auth.md)、[中间件](../../../docs/guide-zh-CN/sys-middleware.md)、[Webhook](../../../docs/guide-zh-CN/sys-webhook.md)、[队列](../../../docs/guide-zh-CN/sys-queue.md)、[定时任务](../../../docs/guide-zh-CN/sys-cron.md)、[WebSocket 服务端](../../../docs/guide-zh-CN/sys-websocket-server.md)、[TCP 服务端](../../../docs/guide-zh-CN/sys-tcp-server.md)、[SaaS 多租户](../../../docs/guide-zh-CN/sys-tenant.md)。
+- **请求与基础设施**：[权限](../../../docs/guide-zh-CN/sys-auth.md)、[中间件](../../../docs/guide-zh-CN/sys-middleware.md)、[Webhook](../../../docs/guide-zh-CN/sys-webhook.md)、[队列](../../../docs/guide-zh-CN/sys-queue.md)、[定时任务](../../../docs/guide-zh-CN/sys-cron.md)、[WebSocket 服务端](../../../docs/guide-zh-CN/sys-websocket-server.md)、[TCP 服务端](../../../docs/guide-zh-CN/sys-tcp-server.md)、[SaaS 多租户](../../../docs/guide-zh-CN/sys-tenant.md)、[访问限速](../../../docs/guide-zh-CN/sys-rate-limit.md)。
 - **系统能力**：[支付](../../../docs/guide-zh-CN/sys-payment.md)、[功能扩展库](../../../docs/guide-zh-CN/sys-library.md)、[工具方法](../../../docs/guide-zh-CN/sys-utility.md)、[国际化](../../../docs/guide-zh-CN/sys-i18n.md)、[数据库](../../../docs/guide-zh-CN/sys-db.md)、[单元测试](../../../docs/guide-zh-CN/sys-test.md)。
 - **扩展与生成**：[插件目录](../../../docs/guide-zh-CN/addon-introduce-catalog.md)、[插件流程](../../../docs/guide-zh-CN/addon-flow.md)、[插件辅助方法](../../../docs/guide-zh-CN/addon-helper.md)、[代码生成总览](../../../docs/guide-zh-CN/sys-code.md)、[CURD](../../../docs/guide-zh-CN/code-curd.md)、[关联表](../../../docs/guide-zh-CN/code-curd-join.md)、[树表](../../../docs/guide-zh-CN/code-tree.md)、[业务模板](../../../docs/guide-zh-CN/code-business.md)、[模板开发](../../../docs/guide-zh-CN/code-template-dev.md)、[生成问题](../../../docs/guide-zh-CN/code-help.md)。
 - **前端**：[表单组件](../../../docs/guide-zh-CN/web-form.md)、[WebSocket 客户端](../../../docs/guide-zh-CN/sys-websocket-client.md)、[前端独立部署](../../../docs/guide-zh-CN/web-deploy.md)。

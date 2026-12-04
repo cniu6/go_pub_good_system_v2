@@ -1,7 +1,7 @@
 # HotGo 全 API 分层限速实施计划
 
 - 日期：2026-11-27
-- 状态：实施中（用户已授权自主完成）
+- 状态：已实现（提交 `a83e3e7`）；验收项未逐条人工核对
 - 依据：`docs/designs/2026-11-27-api-rate-limit-design.md`
 
 ## 目标
@@ -17,7 +17,7 @@
 5. 禁止直接信任转发头。统一复用现有可信代理解析；优先从 `rateLimit.trustedProxies` 读取，未设置时兼容旧 `router.admin.loginRateLimit.trustedProxies`，默认仅用 socket RemoteAddr。密钥对 IP/账号等维度值做 SHA-256，不把原始 IP/身份值放入 Redis key 或日志。
 6. 规则数据按五类独立表保存（接口规则、档位、档位接口覆盖、角色绑定、账号绑定）；增加单行策略版本表用于事务递增 revision，阻止并发 reload 用较旧快照覆盖新版本。所有读取构建完整快照后以原子指针替换，请求路径不查数据库；集群通知携带 revision，节点仅加载较新版本。
 7. 不手改生成目录 `entity/`、`do/`、`dao/internal/`。对新增策略表用模块自有模型及项目 ORM 查询；若 CLI 生成可在本地配置中安全生成，生成代码只保留必要、可重现文件。业务 API 遵循 `api → controller → service → logic`。
-8. 后台页面位于「系统设置 → 访问限速」，分接口规则、限速档位（含档位接口覆盖）、角色绑定、账号覆盖四块；可编辑/删除回退覆盖，并显示当前配置来源。页面使用项目 `http.request`、BasicTable/Naive UI 和现有动态菜单权限。
+8. 后台页面以菜单「访问限速」呈现（前端 `web/src/views/system/apiRateLimit/index.vue`），分接口规则、限速档位（含档位接口覆盖）、角色绑定、账号覆盖四块；可编辑/删除回退覆盖，并显示当前配置来源。页面使用项目 `http.request`、BasicTable/Naive UI 和现有动态菜单权限。
 9. 数据库支持 MySQL/MariaDB、PostgreSQL、SQLite：更新完整初始化 SQL 和 SQLite 独立 schema/seed；分别提供可重复执行的 dialect upgrade SQL，供已有库按其数据库执行。菜单/接口权限种子只授予现有管理角色；菜单以稳定 name 幂等查找 ID，不依赖同一自增值跨库。
 10. 低基数统计仅按应用、结果类别和策略版本聚合，不能按原始 IP、账号或路径标签无限扩张；限速日志不包含请求正文、凭证或原始身份值。
 

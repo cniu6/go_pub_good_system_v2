@@ -17,6 +17,7 @@
 - [开发规范](sys-exploit.md)
 - [控制台](sys-console.md)
 - [中间件/拦截器](sys-middleware.md)
+- [访问限速](sys-rate-limit.md)
 - [WebHook](sys-webhook.md)
 - [权限控制](sys-auth.md)
 - [支付网关](sys-payment.md)
