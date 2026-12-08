@@ -56,6 +56,16 @@
 
 从开发到生产的迁移路径：开发用默认 `auto` 即可 → 上线前切换到 `redis`（无需改代码、无需建表）→ 实在没有 Redis 再临时用 `sql`。开启集群部署（`system.isCluster: true`）时，配置 `file` 或 `memory` 会**直接拒绝启动**，避免改密、踢设备、限速在其他实例上失效。老配置中的 `adapter: "pgsql"` 仍然兼容，等价于 `sql`。
 
+切换驱动时如需保留在线用户，可用内置迁移命令把登录会话、上传进度搬到新驱动（先 `-a3=dry` 预览）：
+
+```shell
+cd server
+go run main.go tools -m=cache -a1=file -a2=redis -a3=dry   # 预览
+go run main.go tools -m=cache -a1=file -a2=redis           # 正式迁移
+```
+
+不迁移也可以，代价只是所有用户需重新登录、未完成的分片上传需重传。
+
 ## 特征
 
 - 高生产率：极强的可扩展性，应用化、模块化、插件化机制敏捷开发，几分钟即可搭建一个应用开发骨架。

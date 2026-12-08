@@ -12,6 +12,7 @@ import (
 	"github.com/gogf/gf/v2/frame/g"
 	"github.com/gogf/gf/v2/os/gcmd"
 	"github.com/gogf/gf/v2/os/gres"
+	"hotgo/internal/library/cache"
 	"hotgo/internal/library/casbin"
 )
 
@@ -39,6 +40,8 @@ var (
 				err = handleCasbin(ctx, args)
 			case "gres":
 				err = handleGRes(ctx, args)
+			case "cache":
+				err = handleCache(ctx, args)
 			default:
 				err = gerror.Newf("tools method[%v] does not exist", method)
 			}
@@ -102,6 +105,36 @@ func handleGRes(ctx context.Context, args map[string]string) (err error) {
 		fmt.Println(content)
 	default:
 		err = gerror.Newf("handleGRes a1 is invalid, a1:%v", a1)
+	}
+	return
+}
+
+// handleCache 缓存驱动迁移。
+// 用法：go run main.go tools -m=cache -a1=file -a2=redis [-a3=dry]
+func handleCache(ctx context.Context, args map[string]string) (err error) {
+	from, ok := args["a1"]
+	if !ok || from == "" {
+		err = gerror.New("缺少源驱动参数：`a1`，例如 -m=cache -a1=file -a2=redis")
+		return
+	}
+	to, ok := args["a2"]
+	if !ok || to == "" {
+		err = gerror.New("缺少目标驱动参数：`a2`，例如 -m=cache -a1=file -a2=redis")
+		return
+	}
+
+	dryRun := args["a3"] == "dry"
+	if dryRun {
+		g.Log().Info(ctx, "dry run：只统计，不写入目标驱动")
+	}
+
+	report, err := cache.Migrate(ctx, from, to, dryRun)
+	if err != nil {
+		return
+	}
+	g.Log().Infof(ctx, "缓存迁移完成 %v -> %v：%v", from, to, report.Describe())
+	if report.Failed > 0 {
+		return gerror.Newf("有 %d 个键迁移失败，详见日志", report.Failed)
 	}
 	return
 }

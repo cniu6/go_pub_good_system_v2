@@ -13,12 +13,11 @@ import (
 	"errors"
 	"fmt"
 	"github.com/gogf/gf/v2/container/gvar"
-	"github.com/gogf/gf/v2/errors/gerror"
 	"github.com/gogf/gf/v2/os/gcache"
-	"github.com/gogf/gf/v2/os/gfile"
 	"github.com/gogf/gf/v2/util/gconv"
 	"os"
 	"path/filepath"
+	"sync"
 	"time"
 )
 
@@ -26,9 +25,11 @@ type (
 	// AdapterFile is the gcache adapter implements using file server.
 	AdapterFile struct {
 		dir string
+		mu  sync.Mutex
 	}
 
 	fileContent struct {
+		Key      string      `json:"key,omitempty"` // 原始 key，用于跨驱动迁移时还原
 		Duration int64       `json:"duration"`
 		Data     interface{} `json:"data,omitempty"`
 	}
@@ -42,6 +43,10 @@ var (
 
 // NewAdapterFile creates and returns a new memory cache object.
 func NewAdapterFile(dir string) gcache.Adapter {
+	// 统一转成绝对路径：调用方可能在不同工作目录下传入相对路径
+	if abs, err := filepath.Abs(dir); err == nil {
+		dir = abs
+	}
 	return &AdapterFile{
 		dir: dir,
 	}
@@ -56,19 +61,48 @@ func (c *AdapterFile) Set(ctx context.Context, key interface{}, value interface{
 }
 
 func (c *AdapterFile) SetMap(ctx context.Context, data map[interface{}]interface{}, duration time.Duration) (err error) {
-	return gerror.New("implement me")
+	for key, value := range data {
+		if err = c.Set(ctx, key, value, duration); err != nil {
+			return err
+		}
+	}
+	return nil
 }
 
 func (c *AdapterFile) SetIfNotExist(ctx context.Context, key interface{}, value interface{}, duration time.Duration) (ok bool, err error) {
-	return false, gerror.New("implement me")
+	if c.Has(gconv.String(key)) {
+		return false, nil
+	}
+	if err = c.Set(ctx, key, value, duration); err != nil {
+		return false, err
+	}
+	return true, nil
 }
 
 func (c *AdapterFile) SetIfNotExistFunc(ctx context.Context, key interface{}, f gcache.Func, duration time.Duration) (ok bool, err error) {
-	return false, gerror.New("implement me")
+	if c.Has(gconv.String(key)) {
+		return false, nil
+	}
+	return c.SetIfNotExistFuncLock(ctx, key, f, duration)
 }
 
 func (c *AdapterFile) SetIfNotExistFuncLock(ctx context.Context, key interface{}, f gcache.Func, duration time.Duration) (ok bool, err error) {
-	return false, gerror.New("implement me")
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if c.Has(gconv.String(key)) {
+		return false, nil
+	}
+	value, err := f(ctx)
+	if err != nil {
+		return false, err
+	}
+	if value == nil {
+		return false, nil
+	}
+	if err = c.Set(ctx, key, value, duration); err != nil {
+		return false, err
+	}
+	return true, nil
 }
 
 func (c *AdapterFile) Get(ctx context.Context, key interface{}) (*gvar.Var, error) {
@@ -118,23 +152,99 @@ func (c *AdapterFile) Contains(ctx context.Context, key interface{}) (bool, erro
 }
 
 func (c *AdapterFile) Size(ctx context.Context) (size int, err error) {
-	return 0, nil
+	entries, err := c.entries()
+	if err != nil {
+		return 0, err
+	}
+	return len(entries), nil
 }
 
 func (c *AdapterFile) Data(ctx context.Context) (data map[interface{}]interface{}, err error) {
-	return nil, gerror.New("implement me")
+	entries, err := c.entries()
+	if err != nil {
+		return nil, err
+	}
+	data = make(map[interface{}]interface{}, len(entries))
+	for key, entry := range entries {
+		data[key] = entry.Data
+	}
+	return data, nil
 }
 
 func (c *AdapterFile) Keys(ctx context.Context) (keys []interface{}, err error) {
-	return nil, gerror.New("implement me")
+	entries, err := c.entries()
+	if err != nil {
+		return nil, err
+	}
+	keys = make([]interface{}, 0, len(entries))
+	for key := range entries {
+		keys = append(keys, key)
+	}
+	return keys, nil
 }
 
 func (c *AdapterFile) Values(ctx context.Context) (values []interface{}, err error) {
-	return nil, gerror.New("implement me")
+	entries, err := c.entries()
+	if err != nil {
+		return nil, err
+	}
+	values = make([]interface{}, 0, len(entries))
+	for _, entry := range entries {
+		values = append(values, entry.Data)
+	}
+	return values, nil
+}
+
+// entries 扫描缓存目录，返回所有未过期且能还原出原始 key 的记录。
+// 旧版本写入的文件没有记录原始 key，只能通过文件名哈希访问，迁移时会被跳过。
+func (c *AdapterFile) entries() (map[string]*fileContent, error) {
+	dir, err := os.ReadDir(c.dir)
+	if err != nil {
+		if os.IsNotExist(err) {
+			return map[string]*fileContent{}, nil
+		}
+		return nil, err
+	}
+	now := time.Now().Unix()
+	result := make(map[string]*fileContent, len(dir))
+	for _, f := range dir {
+		if f.IsDir() || filepath.Ext(f.Name()) != ".cache" {
+			continue
+		}
+		raw, readErr := os.ReadFile(filepath.Join(c.dir, f.Name()))
+		if readErr != nil {
+			continue
+		}
+		content := &fileContent{}
+		if err = json.Unmarshal(raw, content); err != nil {
+			continue
+		}
+		if content.Key == "" {
+			continue
+		}
+		if content.Duration > 0 && content.Duration <= now {
+			_ = os.Remove(filepath.Join(c.dir, f.Name()))
+			continue
+		}
+		result[content.Key] = content
+	}
+	return result, nil
 }
 
 func (c *AdapterFile) Update(ctx context.Context, key interface{}, value interface{}) (oldValue *gvar.Var, exist bool, err error) {
-	return nil, false, gerror.New("implement me")
+	fileKey := gconv.String(key)
+	content, readErr := c.read(fileKey)
+	if readErr != nil || content == nil {
+		return nil, false, nil
+	}
+	remain, err := c.GetExpire(ctx, fileKey)
+	if err != nil {
+		return nil, false, err
+	}
+	if err = c.Set(ctx, fileKey, value, remain); err != nil {
+		return nil, false, err
+	}
+	return gvar.New(content.Data), true, nil
 }
 
 func (c *AdapterFile) UpdateExpire(ctx context.Context, key interface{}, duration time.Duration) (oldDuration time.Duration, err error) {
@@ -169,14 +279,19 @@ func (c *AdapterFile) UpdateExpire(ctx context.Context, key interface{}, duratio
 
 func (c *AdapterFile) GetExpire(ctx context.Context, key interface{}) (time.Duration, error) {
 	content, err := c.read(gconv.String(key))
-	if err != nil {
+	if err != nil || content == nil {
 		return -1, nil
 	}
-
-	if content.Duration <= time.Now().Unix() {
+	// Duration 为 0 表示永不过期
+	if content.Duration == 0 {
+		return 0, nil
+	}
+	// 返回剩余时间，而不是已经过去的时间
+	remain := time.Until(time.Unix(content.Duration, 0))
+	if remain <= 0 {
 		return -1, nil
 	}
-	return time.Duration(time.Now().Unix()-content.Duration) * time.Second, nil
+	return remain, nil
 }
 
 func (c *AdapterFile) Remove(ctx context.Context, keys ...interface{}) (lastValue *gvar.Var, err error) {
@@ -208,12 +323,15 @@ func (c *AdapterFile) createName(key string) string {
 }
 
 func (c *AdapterFile) read(key string) (*fileContent, error) {
-	rp := gfile.RealPath(c.createName(key))
-	if rp == "" {
-		return nil, nil
+	path := c.createName(key)
+	if _, err := os.Stat(path); err != nil {
+		if os.IsNotExist(err) {
+			return nil, nil
+		}
+		return nil, err
 	}
 
-	value, err := os.ReadFile(rp)
+	value, err := os.ReadFile(path)
 	if err != nil {
 		return nil, err
 	}
@@ -310,13 +428,23 @@ func (c *AdapterFile) Save(key string, value string, lifeTime time.Duration) err
 		duration = time.Now().Unix() + int64(lifeTime.Seconds())
 	}
 
-	content := &fileContent{duration, value}
+	content := &fileContent{Key: key, Duration: duration, Data: value}
 
 	data, err := json.Marshal(content)
 	if err != nil {
 		return err
 	}
 
-	err = os.WriteFile(c.createName(key), data, perm)
-	return err
+	// 目录可能尚未创建（迁移工具直接使用适配器时），这里确保存在
+	if err = os.MkdirAll(c.dir, perm); err != nil {
+		return err
+	}
+
+	// 先写临时文件再原子重命名，避免并发写或进程崩溃留下半截 JSON
+	target := c.createName(key)
+	tmp := target + ".tmp"
+	if err = os.WriteFile(tmp, data, perm); err != nil {
+		return err
+	}
+	return os.Rename(tmp, target)
 }
