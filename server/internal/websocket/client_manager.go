@@ -10,6 +10,7 @@ import (
 	"fmt"
 	"github.com/gogf/gf/v2/frame/g"
 	"github.com/gogf/gf/v2/os/gcron"
+	"github.com/gogf/gf/v2/os/gctx"
 	"github.com/gogf/gf/v2/os/gtime"
 	"runtime/debug"
 	"sync"
@@ -331,8 +332,27 @@ func SendToUser(userID int64, response *WResponse) {
 	clientManager.UserBroadcast <- userRes
 }
 
+// serverOnlyEvents 只能由服务端内部逻辑投递，禁止外部 HTTP 接口伪造。
+var serverOnlyEvents = map[string]struct{}{
+	"kick":   {},
+	"notice": {},
+}
+
+// ServerOnlyEvent 判断事件是否仅供服务端内部使用。
+func ServerOnlyEvent(event string) (_, ok bool) {
+	_, ok = serverOnlyEvents[event]
+	return
+}
+
 // SendToTag 发送某个标签
 func SendToTag(tag string, response *WResponse) {
+	if response == nil {
+		return
+	}
+	if _, ok := ServerOnlyEvent(response.Event); ok {
+		g.Log().Warning(gctx.New(), "websocket 事件禁止外部广播:", response.Event)
+		return
+	}
 	tagRes := &TagWResponse{
 		Tag:       tag,
 		WResponse: response,

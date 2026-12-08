@@ -79,7 +79,12 @@ func (h *qqPay) Notify(ctx context.Context, in payin.NotifyInp) (res *payin.Noti
 	res.TransactionId = notify.TransactionId
 	res.OutTradeNo = notify.OutTradeNo
 	res.PayAt = gtime.New(notify.TimeEnd)
-	res.ActualAmount = gconv.Float64(notify.CouponFee) / 100 // 用户本次交易中，实际支付的金额 转为元，和系统内保持一至
+	// cash_fee 为现金支付金额；coupon_fee 为代金券金额，不能作为实付金额
+	if notify.CashFee != "" {
+		res.ActualAmount = gconv.Float64(notify.CashFee) / 100
+	} else {
+		res.ActualAmount = gconv.Float64(notify.TotalFee) / 100
+	} // 转为元，和系统内保持一至
 	return
 }
 

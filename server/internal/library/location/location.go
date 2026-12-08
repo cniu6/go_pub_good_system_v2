@@ -19,7 +19,7 @@ import (
 	"github.com/gogf/gf/v2/errors/gerror"
 	"github.com/gogf/gf/v2/frame/g"
 	"github.com/gogf/gf/v2/net/ghttp"
-	"github.com/gogf/gf/v2/text/gstr"
+	"hotgo/internal/library/hgrds/ratelimit"
 	"github.com/gogf/gf/v2/util/gconv"
 	"github.com/kayon/iploc"
 )
@@ -211,20 +211,20 @@ func GetLocalIP() (ip string, err error) {
 }
 
 // GetClientIp 获取客户端IP
-// X-Forwarded-For 取最后一跳：该值由最外层反向代理追加，可有效防止客户端伪造前几跳IP。
-// 如果应用直接暴露公网（无代理），XFF 整体可被伪造，此时应使用 r.GetClientIp() 的 RemoteAddr。
+// 仅当直接对端属于可信代理时才采信转发头，否则一律使用 TCP 对端地址，
+// 防止客户端自行伪造 X-Forwarded-For/X-Real-IP 绕过白名单、黑名单和发送频率限制。
 func GetClientIp(r *ghttp.Request) string {
 	if r == nil {
 		return ""
 	}
-	xff := r.Header.Get("X-Forwarded-For")
-	if xff == "" {
-		return r.GetClientIp()
-	}
+	return ratelimit.ResolveClientIP(r.GetRemoteIp(), r.Header.Get("X-Forwarded-For"), trustedProxies())
+}
 
-	ips := gstr.SplitAndTrim(xff, ",")
-	if len(ips) == 0 {
-		return r.GetClientIp()
+// trustedProxies 读取后台 API 限速配置中的可信代理，避免各处各自解释 X-Forwarded-For
+func trustedProxies() []string {
+	value, err := g.Cfg().Get(context.Background(), "rateLimit.trustedProxies")
+	if err != nil || value == nil || value.IsNil() {
+		return nil
 	}
-	return ips[len(ips)-1]
+	return value.Strings()
 }

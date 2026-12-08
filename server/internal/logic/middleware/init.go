@@ -8,6 +8,7 @@ package middleware
 import (
 	"context"
 	"fmt"
+
 	"github.com/gogf/gf/v2/encoding/gjson"
 	"github.com/gogf/gf/v2/errors/gcode"
 	"github.com/gogf/gf/v2/frame/g"
@@ -92,6 +93,18 @@ func (s *sMiddleware) Ctx(r *ghttp.Request) {
 }
 
 func getModule(path string) (module string) {
+	// 后台支持自定义多段访问前缀（如 /ops/api），优先按配置前缀识别，避免把首段误当成应用名
+	ctx := context.Background()
+	for _, app := range []string{consts.AppAdmin, consts.AppWebSocket, consts.AppApi, consts.AppHome} {
+		prefix := "/" + strings.Trim(g.Cfg().MustGet(ctx, "router."+app+".prefix", "/"+app).String(), "/")
+		if prefix == "/" {
+			continue
+		}
+		if path == prefix || strings.HasPrefix(path, prefix+"/") {
+			return app
+		}
+	}
+
 	slice := strings.Split(path, "/")
 	if len(slice) < 2 {
 		module = consts.AppDefault

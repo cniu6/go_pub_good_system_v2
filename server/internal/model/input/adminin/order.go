@@ -78,6 +78,8 @@ type OrderEditInp struct {
 }
 
 func (in *OrderEditInp) Filter(ctx context.Context) (err error) {
+	// 创建订单的金额、收款人会在创建时同步生成三方支付单。
+	// 编辑接口仅面向后台有权限的管理员做调整，且不允许把已生成支付单的订单改成不一致的金额/收款人。
 	return
 }
 

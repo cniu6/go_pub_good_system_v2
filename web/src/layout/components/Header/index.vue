@@ -226,6 +226,7 @@
   import { getIcon } from '@/enums/systemMessageEnum';
   import { availableLocales, useI18nStore } from '@/store/modules/i18n';
   import Search from './Search.vue';
+  import { sanitizeHtml } from '@/utils/sanitizeHtml';
 
   export default defineComponent({
     name: 'PageHeader',
@@ -529,7 +530,7 @@
             content: () =>
               newVal.content === '' || newVal.content === undefined
                 ? undefined
-                : h('div', { innerHTML: '<div>' + newVal.content + '</div>' }),
+                : h('div', { innerHTML: '<div>' + sanitizeHtml(newVal.content) + '</div>' }),
             meta: newVal.createdAt,
             avatar: () =>
               newVal.senderAvatar !== '' || newVal.senderAvatar === undefined

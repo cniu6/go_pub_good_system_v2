@@ -81,13 +81,33 @@ func (d *LocalDrive) UploadPart(ctx context.Context, in *UploadPartParams) (res 
 		return
 	}
 
-	// 分片文件存放路径
-	partFilePath := spStr + config.LocalPath + "tmp/" + in.Md5
+	// 分片文件存放路径。不同用户/应用上传同一文件时 md5 相同，必须用上传事件ID隔离，否则会互相覆盖和误删
+	partFilePath := spStr + config.LocalPath + "tmp/" + filepath.Base(strings.ReplaceAll(in.mp.UploadId, ":", "_"))
 
 	// 写入文件
 	in.File.Filename = gconv.String(in.Index)
 	if _, err = in.File.Save(partFilePath, false); err != nil {
 		return
+	}
+
+	// 使用实际落盘字节校验，避免客户端声明小体积后上传超限内容
+	partInfo, statErr := os.Stat(filepath.Join(partFilePath, gconv.String(in.Index)))
+	if statErr != nil {
+		return nil, gerror.Wrap(statErr, "读取分片文件信息失败")
+	}
+	if in.mp.Meta.Size > 0 && partInfo.Size() > in.mp.Meta.Size {
+		_ = os.RemoveAll(partFilePath)
+		return nil, gerror.New("分片大小超过声明的文件大小")
+	}
+	if config.FileSize > 0 {
+		written, err := dirSize(partFilePath)
+		if err != nil {
+			return nil, err
+		}
+		if written > config.FileSize*1024*1024 {
+			_ = os.RemoveAll(partFilePath)
+			return nil, gerror.New("文件大小超过限制")
+		}
 	}
 
 	// 更新上传进度
@@ -133,6 +153,28 @@ func (d *LocalDrive) UploadPart(ctx context.Context, in *UploadPartParams) (res 
 	// 计算上传进度
 	res.Progress = CalcUploadProgress(in.mp.UploadedIndex, in.mp.ShardCount)
 	return
+}
+
+// dirSize 统计目录内文件总字节数
+func dirSize(path string) (size int64, err error) {
+	entries, err := os.ReadDir(path)
+	if err != nil {
+		if os.IsNotExist(err) {
+			return 0, nil
+		}
+		return 0, err
+	}
+	for _, entry := range entries {
+		if entry.IsDir() {
+			continue
+		}
+		info, infoErr := entry.Info()
+		if infoErr != nil {
+			return 0, infoErr
+		}
+		size += info.Size()
+	}
+	return size, nil
 }
 
 // MergePartFile 合并分片文件
