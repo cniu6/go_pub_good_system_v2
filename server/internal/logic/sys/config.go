@@ -220,6 +220,7 @@ func (s *sSysConfig) UpdateLoginMode(ctx context.Context, multiLogin bool) (err 
 	cols := dao.SysConfig.Columns()
 	result, err := dao.SysConfig.Ctx(ctx).
 		Where(cols.Key, "loginMultiLogin").
+		Where(cols.Group, "login").
 		Data(g.Map{cols.Value: value, cols.UpdatedAt: gtime.Now()}).
 		Update()
 	if err != nil {
@@ -231,7 +232,10 @@ func (s *sSysConfig) UpdateLoginMode(ctx context.Context, multiLogin bool) (err 
 	}
 	if affected == 0 {
 		// 老库没有该配置项时补一条，避免升级后无法切换
-		exist, err := dao.SysConfig.Ctx(ctx).Where(cols.Key, "loginMultiLogin").Count()
+		exist, err := dao.SysConfig.Ctx(ctx).
+			Where(cols.Key, "loginMultiLogin").
+			Where(cols.Group, "login").
+			Count()
 		if err != nil {
 			return err
 		}
@@ -259,6 +263,9 @@ func (s *sSysConfig) UpdateLoginMode(ctx context.Context, multiLogin bool) (err 
 	}
 	cfg.MultiLogin = multiLogin
 	token.SetConfig(cfg)
+
+	// 集群部署时通知其他实例同步新配置
+	global.PublishClusterSync(ctx, consts.ClusterSyncSysconfig, nil)
 	return
 }
 

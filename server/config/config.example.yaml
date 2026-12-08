@@ -157,6 +157,9 @@ router:
       "/provinces/select",              # 动态省市区选项
       "/provinces/cityLabel",           # 动态解析省市区名称
       "/member/option",                 # 用户选项
+      "/site/sessionList",              # 我的登录设备（仅返回当前用户自己的会话）
+      "/site/kickSession",              # 踢出登录设备（跨账号操作在接口内校验权限）
+      "/site/updateLoginMode",          # 切换登录模式（接口内仅允许超管）
     ]
   # 接口
   api:

@@ -39,13 +39,14 @@ type LoginMeta struct {
 
 // Token 令牌缓存值
 type Token struct {
-	ExpireAt     int64 `json:"exp"` // token过期时间
-	RefreshAt    int64 `json:"ra"`  // 刷新时间
-	RefreshCount int64 `json:"rc"`  // 刷新次数
-	Version      int64 `json:"ver"` // 登录世代，登录/注销/改密时递增，用于续期竞态校验
-	LoginAt      int64 `json:"la"`  // 本次登录时间
-	IP           string `json:"ip"` // 本次登录IP
-	UserAgent    string `json:"ua"` // 本次登录设备信息
+	ExpireAt     int64  `json:"exp"` // token过期时间
+	RefreshAt    int64  `json:"ra"`  // 刷新时间
+	RefreshCount int64  `json:"rc"`  // 刷新次数
+	Version      int64  `json:"ver"` // 登录实例标识，防止续期覆盖其他登录
+	Epoch        string `json:"ep"`  // 登录世代，改密/禁用时变化，使该用户全部旧令牌立即失效
+	LoginAt      int64  `json:"la"`  // 本次登录时间
+	IP           string `json:"ip"`  // 本次登录IP
+	UserAgent    string `json:"ua"`  // 本次登录设备信息
 }
 
 // SessionInfo 会话列表项，供当前用户查看并踢掉指定设备
@@ -61,6 +62,7 @@ type SessionInfo struct {
 
 var (
 	config          *model.TokenConfig
+	configMu        sync.RWMutex
 	errorLogin      = gerror.New("登录身份已失效，请重新登录！")
 	errorMultiLogin = gerror.New("账号已在其他地方登录，如非本人操作请及时修改登录密码！")
 	// 进程内续期锁：Memory/File 适配器没有原子条件写，靠它串行化同进程的续期与注销
@@ -74,16 +76,31 @@ func lockRefresh(app string, userId int64) *sync.Mutex {
 	return actual.(*sync.Mutex)
 }
 
+// SetConfig 替换令牌配置。后台切换登录模式时会并发调用，必须加锁保护。
 func SetConfig(c *model.TokenConfig) {
+	configMu.Lock()
+	defer configMu.Unlock()
 	config = c
 }
 
-func GetConfig() *model.TokenConfig {
+// currentConfig 读取令牌配置快照，避免并发读到一个正在被替换的指针
+func currentConfig() *model.TokenConfig {
+	configMu.RLock()
+	defer configMu.RUnlock()
 	return config
+}
+
+func GetConfig() *model.TokenConfig {
+	return currentConfig()
 }
 
 // Login 登录
 func Login(ctx context.Context, user *model.Identity, meta ...*LoginMeta) (string, int64, error) {
+	cfg := currentConfig()
+	if cfg == nil {
+		return "", 0, gerror.New("登录配置未初始化")
+	}
+
 	// 同一用户多次登录必须得到不同的令牌，否则多端会话会共用一枚 token，
 	// 踢出其中一台设备时会连带踢掉其他设备。
 	claims := Claims{
@@ -94,7 +111,7 @@ func Login(ctx context.Context, user *model.Identity, meta ...*LoginMeta) (strin
 		},
 	}
 
-	header, err := jwt.NewWithClaims(jwt.SigningMethodHS256, claims).SignedString([]byte(config.SecretKey))
+	header, err := jwt.NewWithClaims(jwt.SigningMethodHS256, claims).SignedString([]byte(cfg.SecretKey))
 	if err != nil {
 		return "", 0, err
 	}
@@ -107,15 +124,21 @@ func Login(ctx context.Context, user *model.Identity, meta ...*LoginMeta) (strin
 		tokenKey = GetTokenKey(user.App, authKey)
 		// 身份绑定
 		bindKey = GetBindKey(user.App, user.Id)
-		// 有效时长
-		duration = time.Second * gconv.Duration(config.Expires)
 	)
+	duration := time.Second * gconv.Duration(cfg.Expires)
+
+	// 每个令牌带上当前登录世代；改密/禁用会切换世代，旧令牌随即失效
+	epoch, err := currentEpoch(ctx, user.App, user.Id)
+	if err != nil {
+		return "", 0, err
+	}
 
 	token := &Token{
-		ExpireAt:     now.Unix() + config.Expires,
+		ExpireAt:     now.Unix() + cfg.Expires,
 		RefreshAt:    now.Unix(),
 		RefreshCount: 0,
 		Version:      now.UnixNano(),
+		Epoch:        epoch,
 		LoginAt:      now.Unix(),
 	}
 	if len(meta) > 0 && meta[0] != nil {
@@ -128,7 +151,7 @@ func Login(ctx context.Context, user *model.Identity, meta ...*LoginMeta) (strin
 	}
 
 	// 多端登录时维护会话列表，用户可查看并踢掉指定设备；单端登录只保留身份绑定
-	if config.MultiLogin {
+	if cfg.MultiLogin {
 		if err = addSession(ctx, user.App, user.Id, header, token, duration); err != nil {
 			g.Log().Warningf(ctx, "记录登录会话失败 uid:%v err:%+v", user.Id, err)
 		}
@@ -140,15 +163,22 @@ func Login(ctx context.Context, user *model.Identity, meta ...*LoginMeta) (strin
 	if err = cache.Instance().Set(ctx, bindKey, tokenKey, duration); err != nil {
 		return "", 0, err
 	}
-	return header, config.Expires, nil
+	return header, cfg.Expires, nil
 }
 
 // RevokeUser 使指定用户的所有已签发 token 失效（改密、禁用等场景）。
-// 多端登录时逐个删除会话记录，单端登录时删除身份绑定，确保立即失效而不是等自然过期。
+// 通过切换登录世代让该用户全部旧令牌立即失效：即使某条会话记录缺失、
+// 或令牌仍在其他实例上，也会在解析时因世代不符被拒绝，不依赖自然过期。
 func RevokeUser(ctx context.Context, app string, userId int64) error {
 	lock := lockRefresh(app, userId)
 	lock.Lock()
 	defer lock.Unlock()
+
+	// 先切换世代，再清理物理令牌；即便清理中途失败，旧令牌也已失效
+	epoch := fmt.Sprintf("%d", gtime.Now().UnixNano())
+	if err := cache.Instance().Set(ctx, GetEpochKey(app, userId), epoch, 0); err != nil {
+		return err
+	}
 
 	sessions, err := listSessionsUnsafe(ctx, app, userId)
 	if err != nil {
@@ -161,6 +191,23 @@ func RevokeUser(ctx context.Context, app string, userId int64) error {
 	}
 	_, err = cache.Instance().Remove(ctx, GetBindKey(app, userId), GetSessionKey(app, userId))
 	return err
+}
+
+// currentEpoch 读取用户的当前登录世代，未设置时返回空字符串
+func currentEpoch(ctx context.Context, app string, userId int64) (string, error) {
+	value, err := cache.Instance().Get(ctx, GetEpochKey(app, userId))
+	if err != nil {
+		return "", err
+	}
+	if value == nil || value.IsNil() {
+		return "", nil
+	}
+	return value.String(), nil
+}
+
+// GetEpochKey 登录世代缓存key
+func GetEpochKey(appName string, userId int64) string {
+	return fmt.Sprintf("%v:%v:%v", consts.CacheTokenEpoch, appName, userId)
 }
 
 // Logout 注销登录
@@ -201,7 +248,7 @@ func Logout(r *ghttp.Request) (err error) {
 	// 多端登录只移除当前会话，单端登录移除身份绑定
 	// 当前已持有该用户锁，必须调用 Unsafe 版本，否则会自锁死
 	_ = removeSessionUnsafe(ctx, claims.App, claims.Id, header)
-	if !config.MultiLogin {
+	if cfg := currentConfig(); cfg == nil || !cfg.MultiLogin {
 		if _, err = cache.Instance().Remove(ctx, bindKey); err != nil {
 			return
 		}
@@ -224,18 +271,22 @@ func ParseLoginUser(r *ghttp.Request) (user *model.Identity, err error) {
 
 	// 自动刷新token有效期
 	refreshToken := func() {
+		cfg := currentConfig()
+		if cfg == nil {
+			return
+		}
 		// 未开启自动刷新
-		if !config.AutoRefresh {
+		if !cfg.AutoRefresh {
 			return
 		}
 
 		// 刷新次数已达上限
-		if config.MaxRefreshTimes != -1 && tk.RefreshCount >= config.MaxRefreshTimes {
+		if cfg.MaxRefreshTimes != -1 && tk.RefreshCount >= cfg.MaxRefreshTimes {
 			return
 		}
 
 		// 未达到刷新间隔
-		if gtime.New(tk.RefreshAt).Unix()+config.RefreshInterval > now.Unix() {
+		if gtime.New(tk.RefreshAt).Unix()+cfg.RefreshInterval > now.Unix() {
 			return
 		}
 
@@ -244,7 +295,7 @@ func ParseLoginUser(r *ghttp.Request) (user *model.Identity, err error) {
 		lock.Lock()
 		defer lock.Unlock()
 
-		duration := time.Second * gconv.Duration(config.Expires)
+		duration := time.Second * gconv.Duration(cfg.Expires)
 		current, getErr := cache.Instance().Get(ctx, tokenKey)
 		if getErr != nil {
 			g.Log().Warningf(ctx, "token 续期前读取失败 err:%+v", getErr)
@@ -258,7 +309,7 @@ func ParseLoginUser(r *ghttp.Request) (user *model.Identity, err error) {
 			return
 		}
 
-		if !config.MultiLogin {
+		if !cfg.MultiLogin {
 			origin, bindErr := cache.Instance().Get(ctx, bindKey)
 			if bindErr != nil || origin == nil || origin.IsEmpty() || origin.String() != tokenKey {
 				// 已经被其他登录顶掉或已注销，不再续期，更不能把绑定抢回来
@@ -267,7 +318,7 @@ func ParseLoginUser(r *ghttp.Request) (user *model.Identity, err error) {
 		}
 
 		// 刷新有效期
-		latest.ExpireAt = now.Unix() + config.Expires
+		latest.ExpireAt = now.Unix() + cfg.Expires
 		latest.RefreshAt = now.Unix()
 		latest.RefreshCount += 1
 
@@ -357,8 +408,21 @@ func parseLoginUser(r *ghttp.Request) (claims *Claims, tk *Token, tokenKey strin
 		return
 	}
 
+	// 登录世代不符说明该用户改过密码或被禁用，令牌立即失效
+	epoch, epochErr := currentEpoch(ctx, claims.App, claims.Id)
+	if epochErr != nil {
+		g.Log().Warningf(ctx, "读取登录世代失败 err:%+v", epochErr)
+		err = errorLogin
+		return
+	}
+	if tk.Epoch != epoch {
+		g.Log().Debugf(ctx, "token epoch mismatch, want:%v got:%v", epoch, tk.Epoch)
+		err = errorLogin
+		return
+	}
+
 	// 是否允许多端登录
-	if !config.MultiLogin {
+	if cfg := currentConfig(); cfg == nil || !cfg.MultiLogin {
 		origin, err := cache.Instance().Get(ctx, bindKey)
 		if err != nil {
 			g.Log().Debugf(ctx, "bindKey get err:%+v", err)
@@ -380,8 +444,12 @@ func parseLoginUser(r *ghttp.Request) (claims *Claims, tk *Token, tokenKey strin
 
 // parseToken 解析jwt令牌
 func parseToken(ctx context.Context, header string) (*Claims, error) {
+	cfg := currentConfig()
+	if cfg == nil {
+		return nil, errorLogin
+	}
 	token, err := jwt.ParseWithClaims(header, &Claims{}, func(token *jwt.Token) (interface{}, error) {
-		return []byte(config.SecretKey), nil
+		return []byte(cfg.SecretKey), nil
 	})
 
 	if err != nil {
@@ -493,7 +561,12 @@ func removeSessionUnsafe(ctx context.Context, app string, userId int64, token st
 		_, err = cache.Instance().Remove(ctx, GetSessionKey(app, userId))
 		return err
 	}
-	return cache.Instance().Set(ctx, GetSessionKey(app, userId), next, time.Second*gconv.Duration(config.Expires))
+	cfg := currentConfig()
+	expires := int64(86400)
+	if cfg != nil && cfg.Expires > 0 {
+		expires = cfg.Expires
+	}
+	return cache.Instance().Set(ctx, GetSessionKey(app, userId), next, time.Second*gconv.Duration(expires))
 }
 
 func clearSessions(ctx context.Context, app string, userId int64) error {

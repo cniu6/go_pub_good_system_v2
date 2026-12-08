@@ -151,12 +151,18 @@ func (s *sMiddleware) Addon(r *ghttp.Request) {
 		response.JsonExit(r, gcode.CodeInternalError.Code(), "服务模块未初始化")
 	}
 
-	// 替换掉应用模块前缀
-	path := gstr.Replace(r.URL.Path, "/"+contexts.Get(ctx).Module+"/", "", 1)
+	// 用实际配置的应用前缀剥离，兼容自定义多段前缀（如 /ops/api）
+	path := r.URL.Path
+	if app := contexts.GetModule(ctx); app != "" {
+		prefix := simple.RouterPrefix(ctx, app)
+		path = strings.TrimPrefix(path, prefix)
+	}
+	path = strings.Trim(path, "/")
 	ss := gstr.Explode("/", path)
-	if len(ss) == 0 {
+	if len(ss) == 0 || ss[0] == "" {
 		g.Log().Warning(ctx, "addon was not recognized.")
 		response.JsonExit(r, gcode.CodeNotFound.Code(), "插件路由不存在")
+		return
 	}
 
 	module := addons.GetModule(ss[0])

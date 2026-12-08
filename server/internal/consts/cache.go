@@ -10,5 +10,6 @@ const (
 	CacheToken           = "token"            // 登录token
 	CacheTokenBind       = "token_bind"       // 登录用户身份绑定
 	CacheTokenSession    = "token_session"    // 多端登录会话列表
+	CacheTokenEpoch      = "token_epoch"      // 登录世代，改密/禁用时递增，使该用户全部旧令牌立即失效
 	CacheMultipartUpload = "multipart_upload" // 分片上传
 )

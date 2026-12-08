@@ -468,7 +468,7 @@ func (s *sAdminMember) Delete(ctx context.Context, in *adminin.MemberDeleteInp) 
 		}
 	}
 
-	return g.DB().Transaction(ctx, func(ctx context.Context, tx gdb.TX) (err error) {
+	err = g.DB().Transaction(ctx, func(ctx context.Context, tx gdb.TX) (err error) {
 		if _, err = s.FilterAuthModel(ctx, memberId).WherePri(in.Id).Delete(); err != nil {
 			err = gerror.Wrap(err, "删除用户失败，请稍后重试！")
 			return
@@ -482,6 +482,15 @@ func (s *sAdminMember) Delete(ctx context.Context, in *adminin.MemberDeleteInp) 
 		// ...
 		return
 	})
+	if err != nil {
+		return
+	}
+	// 删除用户后清理其全部会话与世代，避免残留令牌。
+	// Id 声明为 interface{}，前端可能传数字或字符串，统一转换后再处理。
+	if id := gconv.Int64(in.Id); id > 0 {
+		s.revokeMemberSessions(ctx, id)
+	}
+	return
 }
 
 // Edit 修改/新增用户
@@ -560,7 +569,7 @@ func (s *sAdminMember) Edit(ctx context.Context, in *adminin.MemberEditInp) (err
 			mod = mod.FieldsEx(cols.PasswordHash)
 		}
 
-		return g.DB().Transaction(ctx, func(ctx context.Context, tx gdb.TX) (err error) {
+		err = g.DB().Transaction(ctx, func(ctx context.Context, tx gdb.TX) (err error) {
 			if _, err = mod.WherePri(in.Id).Data(in).Update(); err != nil {
 				err = gerror.Wrap(err, "修改用户信息失败，请稍后重试！")
 				return
@@ -574,6 +583,14 @@ func (s *sAdminMember) Edit(ctx context.Context, in *adminin.MemberEditInp) (err
 			needLoadSuperAdmin = in.RoleId == s.superAdmin.RoleId
 			return
 		})
+		if err != nil {
+			return
+		}
+		// 事务提交后再清理会话，避免回滚时误踢；管理员编辑自己的资料不应把自己踢下线
+		if in.Id != contexts.GetUserId(ctx) {
+			s.revokeMemberSessions(ctx, in.Id)
+		}
+		return
 	}
 
 	// 新增用户时的额外属性
@@ -610,6 +627,17 @@ func (s *sAdminMember) Edit(ctx context.Context, in *adminin.MemberEditInp) (err
 		needLoadSuperAdmin = in.RoleId == s.superAdmin.RoleId
 		return
 	})
+}
+
+// revokeMemberSessions 在事务提交后让目标账号的旧会话立即失效。
+// 角色、状态、密码任一处调整都意味着权限或凭据变化，必须重新登录才能获得新身份。
+func (s *sAdminMember) revokeMemberSessions(ctx context.Context, memberId int64) {
+	if memberId <= 0 {
+		return
+	}
+	if err := token.RevokeUser(ctx, consts.AppAdmin, memberId); err != nil {
+		g.Log().Warningf(ctx, "清理用户登录会话失败 memberId:%v err:%+v", memberId, err)
+	}
 }
 
 // View 获取用户信息
@@ -696,6 +724,11 @@ func (s *sAdminMember) Status(ctx context.Context, in *adminin.MemberStatusInp) 
 
 	if _, err = s.FilterAuthModel(ctx, contexts.GetUserId(ctx)).WherePri(in.Id).Data(dao.AdminMember.Columns().Status, in.Status).Update(); err != nil {
 		err = gerror.Wrap(err, "更新用户状态失败，请稍后重试！")
+		return
+	}
+	// 禁用账号时立即失效其全部会话；启用后用户需重新登录
+	if in.Status != consts.StatusEnabled {
+		s.revokeMemberSessions(ctx, in.Id)
 	}
 	return
 }
