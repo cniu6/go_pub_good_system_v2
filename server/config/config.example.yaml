@@ -220,7 +220,10 @@ rateLimit:
 
 # 缓存驱动
 cache:
-  adapter: "file"                    # 缓存驱动方式，支持：memory|redis|file|pgsql，不填默认memory
+  # 缓存驱动：redis|pgsql|file|memory，默认 redis。
+  # 登录会话、限速、分布式锁要求多实例共享同一份状态，集群部署必须使用 redis（无 Redis 时可用 pgsql）。
+  # 仅本机单进程调试时才可改为 memory 或 file。
+  adapter: "redis"
   fileDir: "./config/storage/cache"         # 文件缓存路径，adapter=file时必填
 
 
