@@ -1,9 +1,12 @@
-// Package pgsql 把 gcache 数据放到 PostgreSQL。
-package pgsql
+// Package sqlcache 用业务数据库充当缓存驱动（MySQL / PostgreSQL）。
+// 定位：没有 Redis 时的临时方案，性能远低于 Redis，不要用于高并发或集群部署。
+package sqlcache
 
 import (
 	"context"
 	"encoding/json"
+	"fmt"
+	"strings"
 	"sync"
 	"time"
 
@@ -15,22 +18,58 @@ import (
 
 const cacheTable = "hg_sys_cache"
 
-// Adapter PostgreSQL 缓存驱动
+// Adapter 基于 SQL 表的缓存驱动，按数据库方言选择 upsert 语法。
 type Adapter struct {
-	db gdb.DB
-	mu sync.Mutex
+	db    gdb.DB
+	dialect string
+	mu    sync.Mutex
 }
 
-// New 用当前 PostgreSQL 连接构造缓存适配器。
+// New 用当前数据库连接构造缓存适配器。
 func New(db gdb.DB) gcache.Adapter {
-	return &Adapter{db: db}
+	dialect := db.GetConfig().Type
+	if dialect != "mysql" && dialect != "pgsql" {
+		panic(fmt.Sprintf("sql cache 暂不支持的数据库类型: %v，请使用 redis 或 pgsql/mysql", dialect))
+	}
+	return &Adapter{db: db, dialect: dialect}
+}
+
+// EnsureTable 创建缓存表（幂等），启动阶段调用。
+func (a *Adapter) EnsureTable(ctx context.Context) error {
+	var ddl string
+	if a.dialect == "mysql" {
+		ddl = "CREATE TABLE IF NOT EXISTS `" + cacheTable + "` (" +
+			"`cache_key` varchar(512) NOT NULL," +
+			"`cache_value` longtext NOT NULL," +
+			"`expire_at` bigint(20) NOT NULL DEFAULT 0," +
+			"PRIMARY KEY (`cache_key`)" +
+			") ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COMMENT='系统缓存（SQL 适配器）'"
+	} else {
+		ddl = "CREATE TABLE IF NOT EXISTS " + cacheTable + " (" +
+			"cache_key VARCHAR(512) PRIMARY KEY," +
+			"cache_value TEXT NOT NULL," +
+			"expire_at BIGINT NOT NULL DEFAULT 0" +
+			")"
+	}
+	_, err := a.db.Exec(ctx, ddl)
+	return err
+}
+
+// upsertSQL 返回当前方言的“存在则更新”语句。
+func (a *Adapter) upsertSQL() string {
+	if a.dialect == "mysql" {
+		return "INSERT INTO " + cacheTable + "(cache_key, cache_value, expire_at) VALUES(?,?,?) " +
+			"ON DUPLICATE KEY UPDATE cache_value=VALUES(cache_value), expire_at=VALUES(expire_at)"
+	}
+	return "INSERT INTO " + cacheTable + "(cache_key, cache_value, expire_at) VALUES(?,?,?) " +
+		"ON CONFLICT (cache_key) DO UPDATE SET cache_value=excluded.cache_value, expire_at=excluded.expire_at"
 }
 
 // Set 写入缓存。duration 小于 0 或值为空时删除；0 表示不过期。
 func (a *Adapter) Set(ctx context.Context, key any, value any, duration time.Duration) error {
-	fileKey := gconv.String(key)
+	cacheKey := gconv.String(key)
 	if value == nil || duration < 0 {
-		_, err := a.Remove(ctx, fileKey)
+		_, err := a.Remove(ctx, cacheKey)
 		return err
 	}
 	raw, err := json.Marshal(value)
@@ -44,8 +83,7 @@ func (a *Adapter) Set(ctx context.Context, key any, value any, duration time.Dur
 			expireAt = time.Now().Unix() + 1
 		}
 	}
-	_, err = a.db.Exec(ctx, `INSERT INTO `+cacheTable+`(cache_key, cache_value, expire_at) VALUES(?,?,?)
-ON CONFLICT (cache_key) DO UPDATE SET cache_value=excluded.cache_value, expire_at=excluded.expire_at`, fileKey, string(raw), expireAt)
+	_, err = a.db.Exec(ctx, a.upsertSQL(), cacheKey, string(raw), expireAt)
 	return err
 }
 
@@ -279,10 +317,15 @@ func (a *Adapter) Remove(ctx context.Context, keys ...any) (*gvar.Var, error) {
 	if err != nil {
 		return nil, err
 	}
+	placeholders := make([]string, 0, len(keys))
+	args := make([]any, 0, len(keys))
 	for _, key := range keys {
-		if _, err = a.db.Exec(ctx, "DELETE FROM "+cacheTable+" WHERE cache_key=?", gconv.String(key)); err != nil {
-			return nil, err
-		}
+		placeholders = append(placeholders, "?")
+		args = append(args, gconv.String(key))
+	}
+	_, err = a.db.Exec(ctx, "DELETE FROM "+cacheTable+" WHERE cache_key IN ("+strings.Join(placeholders, ",")+")", args...)
+	if err != nil {
+		return nil, err
 	}
 	return last, nil
 }
@@ -295,3 +338,10 @@ func (a *Adapter) Clear(ctx context.Context) error {
 
 // Close 数据库连接由框架管理，这里不关闭。
 func (a *Adapter) Close(ctx context.Context) error { return nil }
+
+// IsSupported 当前数据库类型是否受支持。
+func IsSupported(dbType string) bool {
+	return dbType == "mysql" || dbType == "pgsql"
+}
+
+var _ gcache.Adapter = (*Adapter)(nil)

@@ -719,3 +719,10 @@ CREATE UNIQUE INDEX `uk_hg_sys_api_rate_limit_role_binding_role_id` ON `hg_sys_a
 CREATE INDEX `idx_hg_sys_api_rate_limit_role_binding_tier_key` ON `hg_sys_api_rate_limit_role_binding` (`tier_key`);
 CREATE UNIQUE INDEX `uk_hg_sys_api_rate_limit_member_binding_member_id` ON `hg_sys_api_rate_limit_member_binding` (`member_id`);
 CREATE INDEX `idx_hg_sys_api_rate_limit_member_binding_tier_key` ON `hg_sys_api_rate_limit_member_binding` (`tier_key`);
+
+CREATE TABLE `hg_sys_cache` (                             -- 系统缓存（cache.adapter=sql 时使用）
+`cache_key` TEXT NOT NULL ,                               -- 缓存键
+`cache_value` TEXT NOT NULL ,                             -- 缓存值(JSON)
+`expire_at` INTEGER NOT NULL DEFAULT 0 ,                  -- 过期时间，Unix秒，0表示不过期
+PRIMARY KEY (`cache_key`)
+);

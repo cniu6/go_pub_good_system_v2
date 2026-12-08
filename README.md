@@ -42,6 +42,19 @@
 
 [安装文档](docs/guide-zh-CN/start-installation.md) · [本地文档](docs/guide-zh-CN/README.md) · [更新历史](docs/guide-zh-CN/start-update-log.md) · [常见问题](docs/guide-zh-CN/start-issue.md)
 
+### 缓存驱动（优先 Redis）
+
+登录会话、接口限速、分布式锁、验证码、分片上传进度都依赖缓存，并且要求**多个实例看到同一份状态**。优先级如下：
+
+| 驱动 | 配置 | 适用场景 | 说明 |
+|------|------|----------|------|
+| **Redis（首选）** | `cache.adapter: redis` | 生产环境、多实例 | 默认值。限速功能本身强依赖 Redis，生产环境不要偏离 |
+| SQL 缓存 | `cache.adapter: sql` | 没有 Redis 时的临时方案 | 复用业务库（MySQL/PostgreSQL），启动时自动建 `hg_sys_cache` 表；性能远低于 Redis，仅建议过渡期使用 |
+| 文件缓存 | `cache.adapter: file` | 本机单进程调试 | 并发写入无原子性保证，**不要用于生产或多实例** |
+| 内存缓存 | `cache.adapter: memory` | 单元测试 | 进程重启即丢失，多实例互不可见 |
+
+开启集群部署（`system.isCluster: true`）时，配置 `file` 或 `memory` 会**直接拒绝启动**，避免改密、踢设备、限速在其他实例上失效。老配置中的 `adapter: "pgsql"` 仍然兼容，等价于 `sql`。
+
 ## 特征
 
 - 高生产率：极强的可扩展性，应用化、模块化、插件化机制敏捷开发，几分钟即可搭建一个应用开发骨架。

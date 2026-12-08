@@ -11,7 +11,7 @@ import (
 	"github.com/gogf/gf/v2/os/gcache"
 	"github.com/gogf/gf/v2/os/gfile"
 	"hotgo/internal/library/cache/file"
-	"hotgo/internal/library/cache/pgsql"
+	"hotgo/internal/library/cache/sqlcache"
 	"hotgo/utility/simple"
 )
 
@@ -37,12 +37,23 @@ func SetAdapter(ctx context.Context) {
 	case "redis":
 		// 默认驱动，启动时直接验证连通性，避免服务起来后所有会话/限速请求才报错
 		if err := pingRedis(ctx); err != nil {
-			g.Log().Fatalf(ctx, "Redis 连接失败，缓存驱动为 redis。请检查 redis.default.address/pass 配置或改用 pgsql/file（仅限单机）：%+v", err)
+			g.Log().Fatalf(ctx, "Redis 连接失败，缓存驱动为 redis。请检查 redis.default.address/pass 配置，或在无 Redis 时改用 cache.adapter=sql：%+v", err)
 			return
 		}
 		adapter = gcache.NewAdapterRedis(g.Redis())
-	case "pgsql":
-		adapter = pgsql.New(g.DB())
+	case "pgsql", "sql":
+		dbType := g.DB().GetConfig().Type
+		if !sqlcache.IsSupported(dbType) {
+			g.Log().Fatalf(ctx, "SQL 缓存不支持当前数据库类型[%v]，请使用 redis，或改用 mysql/postgresql", dbType)
+			return
+		}
+		sqlAdapter := sqlcache.New(g.DB()).(*sqlcache.Adapter)
+		if err := sqlAdapter.EnsureTable(ctx); err != nil {
+			g.Log().Fatalf(ctx, "初始化 SQL 缓存表失败，请检查数据库权限：%+v", err)
+			return
+		}
+		g.Log().Warning(ctx, "正在使用 SQL 数据库作为缓存驱动，性能远低于 Redis，仅建议在无 Redis 的过渡期使用")
+		adapter = sqlAdapter
 	case "file":
 		fileDir := g.Cfg().MustGet(ctx, "cache.fileDir").String()
 		if fileDir == "" {

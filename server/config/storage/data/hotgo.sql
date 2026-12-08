@@ -1446,6 +1446,19 @@ INSERT IGNORE INTO `hg_sys_blacklist` (`id`, `ip`, `remark`, `status`, `created_
 -- --------------------------------------------------------
 
 --
+-- 表的结构 `hg_sys_cache`（cache.adapter=sql 时使用）
+--
+
+CREATE TABLE IF NOT EXISTS `hg_sys_cache` (
+  `cache_key` varchar(512) NOT NULL COMMENT '缓存键',
+  `cache_value` longtext NOT NULL COMMENT '缓存值(JSON)',
+  `expire_at` bigint(20) NOT NULL DEFAULT '0' COMMENT '过期时间，Unix秒，0表示不过期',
+  PRIMARY KEY (`cache_key`)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COMMENT='系统缓存(SQL适配器)';
+
+-- --------------------------------------------------------
+
+--
 -- 表的结构 `hg_sys_config`
 --
 
