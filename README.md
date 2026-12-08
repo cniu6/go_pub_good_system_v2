@@ -42,18 +42,19 @@
 
 [安装文档](docs/guide-zh-CN/start-installation.md) · [本地文档](docs/guide-zh-CN/README.md) · [更新历史](docs/guide-zh-CN/start-update-log.md) · [常见问题](docs/guide-zh-CN/start-issue.md)
 
-### 缓存驱动（优先 Redis）
+### 缓存驱动（自动适配，优先 Redis）
 
-登录会话、接口限速、分布式锁、验证码、分片上传进度都依赖缓存，并且要求**多个实例看到同一份状态**。优先级如下：
+登录会话、接口限速、分布式锁、验证码、分片上传进度都依赖缓存。驱动默认 `auto`，按环境自动选择，**开发环境不需要装 Redis 或建任何表也能直接跑**：
 
 | 驱动 | 配置 | 适用场景 | 说明 |
 |------|------|----------|------|
-| **Redis（首选）** | `cache.adapter: redis` | 生产环境、多实例 | 默认值。限速功能本身强依赖 Redis，生产环境不要偏离 |
-| SQL 缓存 | `cache.adapter: sql` | 没有 Redis 时的临时方案 | 复用业务库（MySQL/PostgreSQL），启动时自动建 `hg_sys_cache` 表；性能远低于 Redis，仅建议过渡期使用 |
+| **auto（默认）** | `cache.adapter: auto` | 开发、单机调试 | 优先 Redis，连不上自动降级为进程内内存缓存，限速同步改为进程内实现 |
+| **Redis（生产首选）** | `cache.adapter: redis` | 生产环境、多实例 | 连不上直接拒绝启动。限速令牌桶、会话撤销依赖它才能跨实例共享 |
+| SQL 缓存 | `cache.adapter: sql` | 无 Redis 时的过渡方案 | 复用业务库（MySQL/PostgreSQL），**启动时自动建 `hg_sys_cache` 表**，无需手工执行 SQL；性能远低于 Redis |
 | 文件缓存 | `cache.adapter: file` | 本机单进程调试 | 并发写入无原子性保证，**不要用于生产或多实例** |
 | 内存缓存 | `cache.adapter: memory` | 单元测试 | 进程重启即丢失，多实例互不可见 |
 
-开启集群部署（`system.isCluster: true`）时，配置 `file` 或 `memory` 会**直接拒绝启动**，避免改密、踢设备、限速在其他实例上失效。老配置中的 `adapter: "pgsql"` 仍然兼容，等价于 `sql`。
+从开发到生产的迁移路径：开发用默认 `auto` 即可 → 上线前切换到 `redis`（无需改代码、无需建表）→ 实在没有 Redis 再临时用 `sql`。开启集群部署（`system.isCluster: true`）时，配置 `file` 或 `memory` 会**直接拒绝启动**，避免改密、踢设备、限速在其他实例上失效。老配置中的 `adapter: "pgsql"` 仍然兼容，等价于 `sql`。
 
 ## 特征
 

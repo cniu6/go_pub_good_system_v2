@@ -14,6 +14,7 @@ import (
 	"strings"
 	"sync"
 	"sync/atomic"
+	"time"
 
 	"github.com/gogf/gf/v2/database/gdb"
 	"github.com/gogf/gf/v2/database/gredis"
@@ -23,6 +24,7 @@ import (
 	"github.com/gogf/gf/v2/os/gcron"
 	"hotgo/internal/consts"
 	"hotgo/internal/global"
+	"hotgo/internal/library/cache"
 	"hotgo/internal/library/hgrds/ratelimit"
 	"hotgo/internal/model"
 	"hotgo/internal/service"
@@ -75,11 +77,30 @@ func init() {
 }
 
 func NewSysApiRateLimit() *sSysApiRateLimit {
+	// 具体走 Redis 还是进程内限速，在 Init 时根据实际生效的缓存驱动决定
 	return &sSysApiRateLimit{allowBucket: ratelimit.Allow}
 }
 
 // Init 读取 YAML 默认策略和数据库覆盖，构建首个不可变快照。
 func (s *sSysApiRateLimit) Init(ctx context.Context) error {
+	// 缓存不是 redis/sql 时说明没有可用的共享存储，限速改为进程内实现，
+	// 否则每个请求都会因为连不上 Redis 返回 503，开发环境直接不可用。
+	s.mu.Lock()
+	if cache.IsShared() {
+		s.allowBucket = ratelimit.Allow
+	} else {
+		limiter := ratelimit.NewMemory()
+		s.allowBucket = limiter.Allow
+		g.Log().Warning(ctx, "缓存驱动非共享模式，接口限速改为进程内实现，仅对当前实例生效")
+		const job = "api-rate-limit-memory-cleanup"
+		if _, err := gcron.AddSingleton(ctx, "*/10 * * * *", func(_ context.Context) {
+			limiter.Cleanup(30 * time.Minute)
+		}, job); err != nil {
+			g.Log().Warningf(ctx, "注册内存限速清理任务失败 err:%+v", err)
+		}
+	}
+	s.mu.Unlock()
+
 	runtime, err := loadApiRateLimitRuntime(ctx)
 	if err != nil {
 		return err

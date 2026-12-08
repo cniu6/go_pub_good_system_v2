@@ -11,7 +11,7 @@
 - golang版本 >= v1.23
 - goframe版本 >=v2.9.4
 - mysql版本 >=5.7 或 postgresql版本 >=14
-- redis版本 >=6.0（默认缓存与限速驱动，未安装可改用 pgsql 缓存，见下文）
+- redis版本 >=6.0（**生产必需**；开发环境不装也能跑，默认 `cache.adapter: auto` 会自动降级为进程内缓存）
 
 > 必须先看[环境搭建文档](start-environment.md)，如果安装遇到问题务必先查看[常见问题文档](start-issue.md)
 
@@ -50,18 +50,19 @@
 >     pass: ""
 > ```
 >
-> 登录会话、限速令牌桶、分布式锁、验证码、分片上传进度都依赖缓存，并且要求**多个实例看到同一份状态**。按优先级选择驱动：
+> 登录会话、限速令牌桶、分布式锁、验证码、分片上传进度都依赖缓存。默认 `auto` 会按环境自动选择，**开发环境不需要 Redis、也不需要额外建表**：
 >
 > | 驱动 | 配置 | 适用场景 | 说明 |
 > |------|------|----------|------|
-> | **Redis（首选）** | `cache.adapter: redis` | 生产环境、多实例 | 默认值。限速本身强依赖 Redis；生产环境请优先、也建议只用它 |
-> | SQL 缓存 | `cache.adapter: sql` | 没有 Redis 时的临时方案 | 复用业务库（MySQL/PostgreSQL）。启动时自动建 `hg_sys_cache` 表，也可手工执行 `config/storage/data/upgrade/sql_cache_mysql.sql`。性能远低于 Redis，仅建议过渡期使用 |
+> | **auto（默认）** | `cache.adapter: auto` | 开发、单机调试 | 先探测 Redis，连不上自动降级为进程内内存缓存；限速同步改为进程内实现，不会返回 503 |
+> | **Redis（生产首选）** | `cache.adapter: redis` | 生产环境、多实例 | 连不上直接拒绝启动。登录会话撤销、限速令牌桶需要它跨实例共享 |
+> | SQL 缓存 | `cache.adapter: sql` | 无 Redis 的过渡方案 | 复用业务库（MySQL/PostgreSQL）。**启动时自动创建 `hg_sys_cache` 表**，无需手工执行 SQL；权限受限时可执行 `config/storage/data/upgrade/sql_cache_mysql.sql` |
 > | 文件缓存 | `cache.adapter: file` | 本机单进程调试 | 并发写无原子性，**不要用于生产或多实例** |
 > | 内存缓存 | `cache.adapter: memory` | 单元测试 | 进程重启即丢失，多实例互不可见 |
 >
-> 开启集群部署（`system.isCluster: true`）时配置 `file` 或 `memory`，服务会**直接拒绝启动**，因为改密、踢设备、限速都无法在其他实例生效。老配置中的 `adapter: "pgsql"` 仍然兼容，等价于 `sql`。
+> **上线迁移只改一行配置**：开发用默认 `auto`，上线把 `cache.adapter` 换成 `redis` 即可，代码和表结构都不需要调整。开启集群部署（`system.isCluster: true`）时配置 `file` 或 `memory`，服务会**直接拒绝启动**。老配置中的 `adapter: "pgsql"` 仍然兼容，等价于 `sql`。
 >
-> 无论选哪种驱动，改密、管理员重置密码、禁用账号、踢出设备都会立即让对应令牌失效，不依赖自然过期。
+> 无论选哪种驱动，改密、管理员重置密码、禁用账号、踢出设备都会立即让对应令牌失效，不依赖自然过期（内存/文件驱动下仅对当前实例生效）。
 
 一、克隆项目
 

@@ -220,12 +220,13 @@ rateLimit:
 
 # 缓存驱动
 cache:
-  # 缓存驱动：redis|sql|file|memory，默认 redis。
-  # 优先级：redis（首选，限速本身也依赖它）> sql（复用 MySQL/PostgreSQL，无 Redis 时的过渡方案）> file/memory（仅本机单进程调试）。
-  # 登录会话、限速、分布式锁要求多实例共享同一份状态，集群部署只能用 redis 或 sql。
-  # 选 sql 时会自动按当前数据库创建 hg_sys_cache 表（MySQL/PG），也可手动执行 config/storage/data/upgrade/sql_cache_mysql.sql。
-  # 老版本配置里的 adapter: "pgsql" 仍然兼容，等价于 sql。
-  adapter: "redis"
+  # 缓存驱动：auto|redis|sql|file|memory，默认 auto。
+  # auto：优先 Redis；连不上时自动降级为进程内内存缓存，开发环境无需任何外部依赖。
+  # redis：强制 Redis，连不上直接拒绝启动（生产推荐）。
+  # sql：复用 MySQL/PostgreSQL 充当缓存，启动时自动建 hg_sys_cache 表，无 Redis 时的过渡方案。
+  # file/memory：仅本机单进程调试；集群部署（system.isCluster=true）下会被拒绝启动。
+  # 限速会跟随缓存驱动：非 redis/sql 时自动改用进程内限速，不会因缺 Redis 返回 503。
+  adapter: "auto"
   fileDir: "./config/storage/cache"         # 文件缓存路径，adapter=file时必填
 
 
