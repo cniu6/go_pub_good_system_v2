@@ -181,3 +181,35 @@ export function changePassword(params, uid) {
     }
   );
 }
+
+/**
+ * @description: 获取我的登录设备
+ */
+export function getLoginSessions() {
+  return http.request({
+    url: ApiEnum.SiteSessionList,
+    method: 'get',
+  });
+}
+
+/**
+ * @description: 踢出登录设备
+ */
+export function kickLoginSession(token: string) {
+  return http.request({
+    url: ApiEnum.SiteKickSession,
+    method: 'post',
+    params: { token },
+  });
+}
+
+/**
+ * @description: 更新登录模式（单端/多端，仅超管）
+ */
+export function updateLoginMode(multiLogin: boolean) {
+  return http.request({
+    url: ApiEnum.SiteUpdateLoginMode,
+    method: 'post',
+    params: { multiLogin },
+  });
+}

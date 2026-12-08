@@ -17,6 +17,7 @@ import (
 	"github.com/gogf/gf/v2/net/ghttp"
 	"github.com/gogf/gf/v2/os/gtime"
 	"github.com/gogf/gf/v2/util/gconv"
+	"github.com/gogf/gf/v2/util/grand"
 	"github.com/golang-jwt/jwt/v5"
 	"hotgo/internal/consts"
 	"hotgo/internal/library/cache"
@@ -30,12 +31,32 @@ type Claims struct {
 	jwt.RegisteredClaims
 }
 
+// LoginMeta 单次登录的元数据，用于记录登录设备、IP、登录时间，以及按会话单独踢出
+type LoginMeta struct {
+	IP        string
+	UserAgent string
+}
+
 // Token 令牌缓存值
 type Token struct {
 	ExpireAt     int64 `json:"exp"` // token过期时间
 	RefreshAt    int64 `json:"ra"`  // 刷新时间
 	RefreshCount int64 `json:"rc"`  // 刷新次数
 	Version      int64 `json:"ver"` // 登录世代，登录/注销/改密时递增，用于续期竞态校验
+	LoginAt      int64 `json:"la"`  // 本次登录时间
+	IP           string `json:"ip"` // 本次登录IP
+	UserAgent    string `json:"ua"` // 本次登录设备信息
+}
+
+// SessionInfo 会话列表项，供当前用户查看并踢掉指定设备
+type SessionInfo struct {
+	Token        string `json:"token"`     // 会话令牌，踢出时回传给服务端
+	LoginAt      int64  `json:"loginAt"`   // 登录时间
+	ExpireAt     int64  `json:"expireAt"`  // 过期时间
+	IP           string `json:"ip"`        // 登录IP
+	UserAgent    string `json:"userAgent"` // 设备信息
+	Current      bool   `json:"current"`   // 是否为当前会话
+	RefreshCount int64  `json:"refreshCount"`
 }
 
 var (
@@ -62,10 +83,15 @@ func GetConfig() *model.TokenConfig {
 }
 
 // Login 登录
-func Login(ctx context.Context, user *model.Identity) (string, int64, error) {
+func Login(ctx context.Context, user *model.Identity, meta ...*LoginMeta) (string, int64, error) {
+	// 同一用户多次登录必须得到不同的令牌，否则多端会话会共用一枚 token，
+	// 踢出其中一台设备时会连带踢掉其他设备。
 	claims := Claims{
 		user,
-		jwt.RegisteredClaims{},
+		jwt.RegisteredClaims{
+			ID:       grand.S(16),
+			IssuedAt: jwt.NewNumericDate(time.Now()),
+		},
 	}
 
 	header, err := jwt.NewWithClaims(jwt.SigningMethodHS256, claims).SignedString([]byte(config.SecretKey))
@@ -90,10 +116,25 @@ func Login(ctx context.Context, user *model.Identity) (string, int64, error) {
 		RefreshAt:    now.Unix(),
 		RefreshCount: 0,
 		Version:      now.UnixNano(),
+		LoginAt:      now.Unix(),
+	}
+	if len(meta) > 0 && meta[0] != nil {
+		token.IP = meta[0].IP
+		token.UserAgent = meta[0].UserAgent
 	}
 
 	if err = cache.Instance().Set(ctx, tokenKey, token, duration); err != nil {
 		return "", 0, err
+	}
+
+	// 多端登录时维护会话列表，用户可查看并踢掉指定设备；单端登录只保留身份绑定
+	if config.MultiLogin {
+		if err = addSession(ctx, user.App, user.Id, header, token, duration); err != nil {
+			g.Log().Warningf(ctx, "记录登录会话失败 uid:%v err:%+v", user.Id, err)
+		}
+	} else {
+		// 单端登录：踢掉此前所有会话记录，避免设备列表残留
+		_ = clearSessions(ctx, user.App, user.Id)
 	}
 
 	if err = cache.Instance().Set(ctx, bindKey, tokenKey, duration); err != nil {
@@ -102,9 +143,23 @@ func Login(ctx context.Context, user *model.Identity) (string, int64, error) {
 	return header, config.Expires, nil
 }
 
-// RevokeUser 使指定用户的所有已签发 token 失效（改密、禁用等场景）
+// RevokeUser 使指定用户的所有已签发 token 失效（改密、禁用等场景）。
+// 多端登录时逐个删除会话记录，单端登录时删除身份绑定，确保立即失效而不是等自然过期。
 func RevokeUser(ctx context.Context, app string, userId int64) error {
-	_, err := cache.Instance().Remove(ctx, GetBindKey(app, userId))
+	lock := lockRefresh(app, userId)
+	lock.Lock()
+	defer lock.Unlock()
+
+	sessions, err := listSessionsUnsafe(ctx, app, userId)
+	if err != nil {
+		return err
+	}
+	for _, s := range sessions {
+		if _, err = cache.Instance().Remove(ctx, GetTokenKey(app, GetAuthKey(s.Token))); err != nil {
+			return err
+		}
+	}
+	_, err = cache.Instance().Remove(ctx, GetBindKey(app, userId), GetSessionKey(app, userId))
 	return err
 }
 
@@ -143,7 +198,9 @@ func Logout(r *ghttp.Request) (err error) {
 	if _, err = cache.Instance().Remove(ctx, tokenKey); err != nil {
 		return
 	}
-
+	// 多端登录只移除当前会话，单端登录移除身份绑定
+	// 当前已持有该用户锁，必须调用 Unsafe 版本，否则会自锁死
+	_ = removeSessionUnsafe(ctx, claims.App, claims.Id, header)
 	if !config.MultiLogin {
 		if _, err = cache.Instance().Remove(ctx, bindKey); err != nil {
 			return
@@ -368,4 +425,156 @@ func GetTokenKey(appName, authKey string) string {
 // GetBindKey 令牌身份绑定key
 func GetBindKey(appName string, userId int64) string {
 	return fmt.Sprintf("%v:%v:%v", consts.CacheTokenBind, appName, userId)
+}
+
+// GetSessionKey 多端登录会话列表key
+func GetSessionKey(appName string, userId int64) string {
+	return fmt.Sprintf("%v:%v:%v", consts.CacheTokenSession, appName, userId)
+}
+
+// sessionRecord 会话列表中的一项
+type sessionRecord struct {
+	Token     string `json:"token"`
+	LoginAt   int64  `json:"loginAt"`
+	ExpireAt  int64  `json:"expireAt"`
+	IP        string `json:"ip"`
+	UserAgent string `json:"userAgent"`
+}
+
+// addSession 把本次登录写入会话列表；同一用户会话过多时清理已过期的记录
+func addSession(ctx context.Context, app string, userId int64, token string, value *Token, duration time.Duration) error {
+	lock := lockRefresh(app, userId)
+	lock.Lock()
+	defer lock.Unlock()
+
+	records, err := listSessionsUnsafe(ctx, app, userId)
+	if err != nil {
+		return err
+	}
+	now := gtime.Now().Unix()
+	next := make([]*sessionRecord, 0, len(records)+1)
+	for _, r := range records {
+		if r.ExpireAt > now {
+			next = append(next, r)
+		}
+	}
+	next = append(next, &sessionRecord{
+		Token:     token,
+		LoginAt:   value.LoginAt,
+		ExpireAt:  value.ExpireAt,
+		IP:        value.IP,
+		UserAgent: value.UserAgent,
+	})
+	return cache.Instance().Set(ctx, GetSessionKey(app, userId), next, duration)
+}
+
+// removeSession 从会话列表移除指定令牌
+func removeSession(ctx context.Context, app string, userId int64, token string) error {
+	lock := lockRefresh(app, userId)
+	lock.Lock()
+	defer lock.Unlock()
+	return removeSessionUnsafe(ctx, app, userId, token)
+}
+
+// removeSessionUnsafe 移除指定令牌，调用方需持有该用户锁
+func removeSessionUnsafe(ctx context.Context, app string, userId int64, token string) error {
+	records, err := listSessionsUnsafe(ctx, app, userId)
+	if err != nil {
+		return err
+	}
+	now := gtime.Now().Unix()
+	next := make([]*sessionRecord, 0, len(records))
+	for _, r := range records {
+		if r.ExpireAt > now && r.Token != token {
+			next = append(next, r)
+		}
+	}
+	if len(next) == 0 {
+		_, err = cache.Instance().Remove(ctx, GetSessionKey(app, userId))
+		return err
+	}
+	return cache.Instance().Set(ctx, GetSessionKey(app, userId), next, time.Second*gconv.Duration(config.Expires))
+}
+
+func clearSessions(ctx context.Context, app string, userId int64) error {
+	_, err := cache.Instance().Remove(ctx, GetSessionKey(app, userId))
+	return err
+}
+
+// listSessionsUnsafe 读取会话列表，调用方需自行保证并发安全
+func listSessionsUnsafe(ctx context.Context, app string, userId int64) ([]*sessionRecord, error) {
+	value, err := cache.Instance().Get(ctx, GetSessionKey(app, userId))
+	if err != nil || value == nil || value.IsNil() || value.IsEmpty() {
+		return nil, err
+	}
+	var records []*sessionRecord
+	if err = value.Scan(&records); err != nil {
+		return nil, err
+	}
+	return records, nil
+}
+
+// ListSessions 列出指定用户的有效登录设备，currentToken 用于标记当前设备
+func ListSessions(ctx context.Context, app string, userId int64, currentToken string) ([]*SessionInfo, error) {
+	records, err := listSessionsUnsafe(ctx, app, userId)
+	if err != nil {
+		return nil, err
+	}
+	now := gtime.Now().Unix()
+	list := make([]*SessionInfo, 0, len(records))
+	for _, r := range records {
+		if r.ExpireAt <= now {
+			continue
+		}
+		// 会话对应令牌必须仍然存在，否则视为已失效
+		exist, err := cache.Instance().Contains(ctx, GetTokenKey(app, GetAuthKey(r.Token)))
+		if err != nil {
+			return nil, err
+		}
+		if !exist {
+			continue
+		}
+		list = append(list, &SessionInfo{
+			Token:     r.Token,
+			LoginAt:   r.LoginAt,
+			ExpireAt:  r.ExpireAt,
+			IP:        r.IP,
+			UserAgent: r.UserAgent,
+			Current:   r.Token == currentToken,
+		})
+	}
+	return list, nil
+}
+
+// KickSession 踢掉指定会话，仅能操作属于该用户的会话
+func KickSession(ctx context.Context, app string, userId int64, token, currentToken string) error {
+	lock := lockRefresh(app, userId)
+	lock.Lock()
+	defer lock.Unlock()
+
+	records, err := listSessionsUnsafe(ctx, app, userId)
+	if err != nil {
+		return err
+	}
+	found := false
+	for _, r := range records {
+		if r.Token == token {
+			found = true
+			break
+		}
+	}
+	if !found {
+		return gerror.New("会话不存在或已被注销")
+	}
+	if _, err = cache.Instance().Remove(ctx, GetTokenKey(app, GetAuthKey(token))); err != nil {
+		return err
+	}
+	// 剔除后重写会话列表；被踢的是当前会话时一并移除身份绑定
+	if err = removeSessionUnsafe(ctx, app, userId, token); err != nil {
+		return err
+	}
+	if token == currentToken {
+		_, err = cache.Instance().Remove(ctx, GetBindKey(app, userId))
+	}
+	return err
 }

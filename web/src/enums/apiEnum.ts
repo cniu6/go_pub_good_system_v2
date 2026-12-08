@@ -8,6 +8,9 @@ export enum ApiEnum {
   SiteMobileLogin = '/site/mobileLogin', // 手机号登录
   SiteLoginConfig = '/site/loginConfig', // 登录配置
   SiteLogout = '/site/logout', // 注销
+  SiteSessionList = '/site/sessionList', // 我的登录设备
+  SiteKickSession = '/site/kickSession', // 踢出登录设备
+  SiteUpdateLoginMode = '/site/updateLoginMode', // 更新登录模式
   SiteConfig = '/site/config', // 配置信息
 
   // 用户

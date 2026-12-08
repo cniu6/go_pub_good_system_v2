@@ -101,6 +101,8 @@ type (
 		GetLoadGenerate(ctx context.Context) (conf *model.GenerateConfig, err error)
 		// GetLoadToken 获取本地token配置
 		GetLoadToken(ctx context.Context) (conf *model.TokenConfig, err error)
+		// UpdateLoginMode 切换单端/多端登录
+		UpdateLoginMode(ctx context.Context, multiLogin bool) (err error)
 		// GetLoadLog 获取本地日志配置
 		GetLoadLog(ctx context.Context) (conf *model.LogConfig, err error)
 		// GetLoadServeLog 获取本地服务日志配置

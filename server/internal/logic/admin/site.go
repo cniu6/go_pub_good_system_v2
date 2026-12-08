@@ -11,6 +11,7 @@ import (
 	"hotgo/internal/dao"
 	"hotgo/internal/library/cache"
 	"hotgo/internal/library/contexts"
+	"hotgo/internal/library/location"
 	"hotgo/internal/library/token"
 	"hotgo/internal/model"
 	"hotgo/internal/model/entity"
@@ -24,6 +25,7 @@ import (
 	"github.com/gogf/gf/v2/database/gdb"
 	"github.com/gogf/gf/v2/errors/gerror"
 	"github.com/gogf/gf/v2/frame/g"
+	"github.com/gogf/gf/v2/net/ghttp"
 	"github.com/gogf/gf/v2/os/gtime"
 	"github.com/gogf/gf/v2/util/grand"
 )
@@ -316,7 +318,10 @@ func (s *sAdminSite) handleLogin(ctx context.Context, mb *entity.AdminMember) (r
 		LoginAt:  gtime.Now(),
 	}
 
-	lt, expires, err := token.Login(ctx, user)
+	lt, expires, err := token.Login(ctx, user, &token.LoginMeta{
+		IP:        location.GetClientIp(ghttp.RequestFromCtx(ctx)),
+		UserAgent: ghttp.RequestFromCtx(ctx).Header.Get("User-Agent"),
+	})
 	if err != nil {
 		return nil, err
 	}

@@ -80,3 +80,24 @@ type MemberLoginStatModel struct {
 	LastLoginAt *gtime.Time `json:"lastLoginAt" dc:"最后登录时间"`
 	LastLoginIp string      `json:"lastLoginIp" dc:"最后登录IP"`
 }
+
+// LoginSessionModel 登录设备
+type LoginSessionModel struct {
+	Token     string      `json:"token"     dc:"会话令牌"`
+	LoginAt   *gtime.Time `json:"loginAt"   dc:"登录时间"`
+	ExpireAt  *gtime.Time `json:"expireAt"  dc:"过期时间"`
+	Ip        string      `json:"ip"        dc:"登录IP"`
+	UserAgent string      `json:"userAgent" dc:"设备信息"`
+	Current   bool        `json:"current"   dc:"是否当前设备"`
+}
+
+// KickSessionInp 踢出登录设备
+type KickSessionInp struct {
+	Token    string `json:"token" v:"required#会话令牌不能为空" dc:"会话令牌"`
+	MemberId int64  `json:"memberId" dc:"目标用户ID，留空表示当前用户"`
+}
+
+// UpdateLoginModeInp 更新登录模式
+type UpdateLoginModeInp struct {
+	MultiLogin bool `json:"multiLogin" dc:"是否允许多端登录"`
+}

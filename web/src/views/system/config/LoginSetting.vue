@@ -118,6 +118,19 @@
             <n-button type="primary" @click="formSubmit">保存更新</n-button>
           </n-space>
         </div>
+        <n-divider title-placement="left">登录会话</n-divider>
+        <n-form-item label="登录模式" path="loginMultiLogin">
+          <n-radio-group v-model:value="formValue.loginMultiLogin" name="loginMultiLogin">
+            <n-space>
+              <n-radio :value="1">允许多端登录</n-radio>
+              <n-radio :value="2">仅允许单端登录</n-radio>
+            </n-space>
+          </n-radio-group>
+          <template #feedback>
+            多端登录时可在“个人中心 - 账号安全”查看并踢出在线设备；单端登录时新登录会顶掉旧登录。
+            修改密码会立即让该账号的旧令牌失效。
+          </template>
+        </n-form-item>
       </n-form>
     </n-spin>
   </div>
@@ -152,6 +165,7 @@
     loginRoleId: null,
     loginDeptId: null,
     loginPostIds: [],
+    loginMultiLogin: 1,
   });
 
   const options = ref<any>({

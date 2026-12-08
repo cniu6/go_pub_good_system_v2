@@ -188,9 +188,77 @@ func (s *sSysConfig) GetLoadGenerate(ctx context.Context) (conf *model.GenerateC
 	return
 }
 
-// GetLoadToken 获取本地token配置
+// GetLoadToken 获取本地token配置。
+// 单端/多端登录优先读取数据库中的 login 分组配置，未配置时回退到配置文件。
 func (s *sSysConfig) GetLoadToken(ctx context.Context) (conf *model.TokenConfig, err error) {
 	err = g.Cfg().MustGet(ctx, "token").Scan(&conf)
+	if err != nil || conf == nil {
+		return
+	}
+	value, err := dao.SysConfig.Ctx(ctx).
+		Fields(dao.SysConfig.Columns().Value).
+		Where(dao.SysConfig.Columns().Key, "loginMultiLogin").
+		Value()
+	if err != nil {
+		// 老库没有该配置行时按配置文件默认值运行
+		return conf, nil
+	}
+	if value.IsEmpty() {
+		return conf, nil
+	}
+	conf.MultiLogin = value.Int() == 1
+	return
+}
+
+// UpdateLoginMode 切换单端/多端登录，写入数据库配置并立即生效。
+// 配置文件中的 token.multiLogin 作为兜底默认值，数据库配置优先。
+func (s *sSysConfig) UpdateLoginMode(ctx context.Context, multiLogin bool) (err error) {
+	value := "2"
+	if multiLogin {
+		value = "1"
+	}
+	cols := dao.SysConfig.Columns()
+	result, err := dao.SysConfig.Ctx(ctx).
+		Where(cols.Key, "loginMultiLogin").
+		Data(g.Map{cols.Value: value, cols.UpdatedAt: gtime.Now()}).
+		Update()
+	if err != nil {
+		return gerror.Wrap(err, "保存登录模式失败")
+	}
+	affected, err := result.RowsAffected()
+	if err != nil {
+		return err
+	}
+	if affected == 0 {
+		// 老库没有该配置项时补一条，避免升级后无法切换
+		exist, err := dao.SysConfig.Ctx(ctx).Where(cols.Key, "loginMultiLogin").Count()
+		if err != nil {
+			return err
+		}
+		if exist == 0 {
+			if _, err = dao.SysConfig.Ctx(ctx).Data(g.Map{
+				cols.Group:     "login",
+				cols.Name:      "多端登录开关",
+				cols.Type:      "int",
+				cols.Key:       "loginMultiLogin",
+				cols.Value:     value,
+				cols.IsDefault: 1,
+				cols.Status:    1,
+				cols.CreatedAt: gtime.Now(),
+				cols.UpdatedAt: gtime.Now(),
+			}).Insert(); err != nil {
+				return gerror.Wrap(err, "创建登录模式配置失败")
+			}
+		}
+	}
+
+	// 立即刷新内存中的令牌配置，无需重启服务
+	cfg, err := s.GetLoadToken(ctx)
+	if err != nil {
+		return
+	}
+	cfg.MultiLogin = multiLogin
+	token.SetConfig(cfg)
 	return
 }
 
@@ -322,6 +390,13 @@ func (s *sSysConfig) syncUpdate(ctx context.Context, in *sysin.UpdateConfigInp) 
 		cfg, err = s.GetSms(ctx)
 		if err == nil {
 			sms.SetConfig(cfg.(*model.SmsConfig))
+		}
+	case "login":
+		// 登录分组里包含单端/多端登录开关，保存后刷新令牌配置
+		var tk *model.TokenConfig
+		tk, err = s.GetLoadToken(ctx)
+		if err == nil {
+			token.SetConfig(tk)
 		}
 	}
 

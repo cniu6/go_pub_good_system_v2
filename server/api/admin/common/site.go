@@ -88,3 +88,28 @@ type SitePingReq struct {
 }
 
 type SitePingRes struct{}
+
+// LoginSessionListReq 我的登录设备
+type LoginSessionListReq struct {
+	g.Meta `path:"/site/sessionList" method:"get" tags:"后台基础" summary:"获取我的登录设备"`
+}
+
+type LoginSessionListRes struct {
+	List []*adminin.LoginSessionModel `json:"list" dc:"登录设备列表"`
+}
+
+// LoginSessionKickReq 踢出登录设备
+type LoginSessionKickReq struct {
+	g.Meta `path:"/site/kickSession" method:"post" tags:"后台基础" summary:"踢出登录设备"`
+	adminin.KickSessionInp
+}
+
+type LoginSessionKickRes struct{}
+
+// UpdateLoginModeReq 更新登录模式
+type UpdateLoginModeReq struct {
+	g.Meta `path:"/site/updateLoginMode" method:"post" tags:"后台基础" summary:"更新登录模式"`
+	adminin.UpdateLoginModeInp
+}
+
+type UpdateLoginModeRes struct{}

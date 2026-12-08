@@ -34,6 +34,38 @@
             >
           </n-thing>
         </n-list-item>
+        <n-list-item>
+          <template #suffix>
+            <n-button type="primary" text :loading="sessionLoading" @click="loadSessions">刷新</n-button>
+          </template>
+          <n-thing title="登录设备">
+            <template #description>
+              <span class="text-gray-400">查看当前账号的在线设备，可踢出非本人设备</span>
+              <n-space vertical class="mt-3">
+                <n-empty v-if="sessions.length === 0" description="暂无其他在线设备" />
+                <n-card v-for="item in sessions" :key="item.token" size="small">
+                  <n-space justify="space-between" align="center">
+                    <n-space vertical :size="2">
+                      <n-text>
+                        {{ item.ip }} {{ item.current ? '（当前设备）' : '' }}
+                      </n-text>
+                      <n-text depth="3">{{ describeAgent(item.userAgent) }}</n-text>
+                      <n-text depth="3">登录时间：{{ formatTime(item.loginAt) }}</n-text>
+                    </n-space>
+                    <n-button
+                      v-if="!item.current"
+                      type="error"
+                      text
+                      :loading="kickingToken === item.token"
+                      @click="kickSession(item.token)"
+                      >踢出</n-button
+                    >
+                  </n-space>
+                </n-card>
+              </n-space>
+            </template>
+          </n-thing>
+        </n-list-item>
       </n-list>
     </n-grid-item>
   </n-grid>
@@ -167,9 +199,60 @@
     updateMemberEmail,
     SendBindEmail,
     SendBindSms,
+    getLoginSessions,
+    kickLoginSession,
   } from '@/api/system/user';
   import { TABS_ROUTES } from '@/store/mutation-types';
   import { useUserStore } from '@/store/modules/user';
+  import { onMounted } from 'vue';
+
+  interface LoginSessionItem {
+    token: string;
+    loginAt: string;
+    expireAt: string;
+    ip: string;
+    userAgent: string;
+    current: boolean;
+  }
+
+  const sessions = ref<LoginSessionItem[]>([]);
+  const sessionLoading = ref(false);
+  const kickingToken = ref('');
+
+  async function loadSessions() {
+    sessionLoading.value = true;
+    try {
+      const res = await getLoginSessions();
+      sessions.value = (res?.list || []) as LoginSessionItem[];
+    } finally {
+      sessionLoading.value = false;
+    }
+  }
+
+  async function kickSession(token: string) {
+    kickingToken.value = token;
+    try {
+      await kickLoginSession(token);
+      message.success('已踢出该设备');
+      await loadSessions();
+    } finally {
+      kickingToken.value = '';
+    }
+  }
+
+  function describeAgent(userAgent: string) {
+    if (!userAgent) return '未知设备';
+    return userAgent;
+  }
+
+  function formatTime(value: string) {
+    if (!value) return '-';
+    return value.replace('T', ' ').slice(0, 19);
+  }
+
+  onMounted(() => {
+    loadSessions();
+  });
 
   const { sendLabel, isCounting, loading: sendLoading, activateSend } = useSendCode();
   const userStore = useUserStore();

@@ -187,4 +187,5 @@ type LoginConfig struct {
 	Policy         string  `json:"loginPolicy"`
 	AutoOpenId     int     `json:"loginAutoOpenId"`
 	ForceInvite    int     `json:"loginForceInvite"`
+	MultiLogin     int     `json:"loginMultiLogin"`
 }

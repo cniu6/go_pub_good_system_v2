@@ -7,12 +7,16 @@ package common
 
 import (
 	"context"
+	"net/http"
+
 	"github.com/gogf/gf/v2/i18n/gi18n"
 	"hotgo/api/admin/common"
 	"hotgo/internal/consts"
 	"hotgo/internal/library/captcha"
+	"hotgo/internal/library/contexts"
 	"hotgo/internal/library/geetest"
 	"hotgo/internal/library/token"
+	"hotgo/internal/model/input/adminin"
 	"hotgo/internal/service"
 	"hotgo/utility/simple"
 	"hotgo/utility/validate"
@@ -20,6 +24,7 @@ import (
 	"github.com/gogf/gf/v2/errors/gerror"
 	"github.com/gogf/gf/v2/frame/g"
 	"github.com/gogf/gf/v2/net/ghttp"
+	"github.com/gogf/gf/v2/os/gtime"
 	"github.com/gogf/gf/v2/text/gstr"
 	"github.com/gogf/gf/v2/util/gconv"
 	"github.com/gogf/gf/v2/util/gmode"
@@ -194,5 +199,60 @@ func (c *cSite) MobileLogin(ctx context.Context, req *common.MobileLoginReq) (re
 // Logout 注销登录
 func (c *cSite) Logout(ctx context.Context, _ *common.LoginLogoutReq) (res *common.LoginLogoutRes, err error) {
 	err = token.Logout(ghttp.RequestFromCtx(ctx))
+	return
+}
+
+// SessionList 我的登录设备
+func (c *cSite) SessionList(ctx context.Context, _ *common.LoginSessionListReq) (res *common.LoginSessionListRes, err error) {
+	list, err := token.ListSessions(ctx, consts.AppAdmin, contexts.GetUserId(ctx), token.GetAuthorization(ghttp.RequestFromCtx(ctx)))
+	if err != nil {
+		return
+	}
+	res = new(common.LoginSessionListRes)
+	res.List = make([]*adminin.LoginSessionModel, 0, len(list))
+	for _, item := range list {
+		res.List = append(res.List, &adminin.LoginSessionModel{
+			Token:     item.Token,
+			LoginAt:   gtime.NewFromTimeStamp(item.LoginAt),
+			ExpireAt:  gtime.NewFromTimeStamp(item.ExpireAt),
+			Ip:        item.IP,
+			UserAgent: item.UserAgent,
+			Current:   item.Current,
+		})
+	}
+	return
+}
+
+// KickSession 踢出登录设备。管理员可踢出任意账号的设备，普通用户只能踢出自己的设备。
+func (c *cSite) KickSession(ctx context.Context, req *common.LoginSessionKickReq) (res *common.LoginSessionKickRes, err error) {
+	userId := req.MemberId
+	if userId <= 0 {
+		userId = contexts.GetUserId(ctx)
+	}
+
+	if userId != contexts.GetUserId(ctx) {
+		// 跨账号踢设备按后台路由权限校验；超管直接放行
+		if !service.AdminMember().VerifySuperId(ctx, contexts.GetUserId(ctx)) &&
+			!service.AdminRole().Verify(ctx, "/site/kickSession", http.MethodPost) {
+			err = gerror.New("没有权限操作该账号的设备")
+			return
+		}
+	}
+
+	if err = token.KickSession(ctx, consts.AppAdmin, userId, req.Token, token.GetAuthorization(ghttp.RequestFromCtx(ctx))); err != nil {
+		return nil, err
+	}
+	return
+}
+
+// UpdateLoginMode 更新登录模式（仅超管）
+func (c *cSite) UpdateLoginMode(ctx context.Context, req *common.UpdateLoginModeReq) (res *common.UpdateLoginModeRes, err error) {
+	if !service.AdminMember().VerifySuperId(ctx, contexts.GetUserId(ctx)) {
+		err = gerror.New("只有超级管理员可以修改登录模式")
+		return
+	}
+	if err = service.SysConfig().UpdateLoginMode(ctx, req.MultiLogin); err != nil {
+		return nil, err
+	}
 	return
 }
