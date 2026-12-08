@@ -20,6 +20,7 @@ import (
 	"regexp"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/gogf/gf/v2/errors/gerror"
@@ -411,6 +412,14 @@ func DelMultipartProgress(ctx context.Context, in *MultipartProgress) (err error
 	return
 }
 
+// multipartProgressLock 进程内按上传事件加锁，保证并发分片的进度读写不会互相覆盖
+func multipartProgressLock(uploadId string) *sync.Mutex {
+	actual, _ := multipartLocks.LoadOrStore(uploadId, &sync.Mutex{})
+	return actual.(*sync.Mutex)
+}
+
+var multipartLocks sync.Map
+
 // UploadPart 上传分片
 func UploadPart(ctx context.Context, in *UploadPartParams) (res *UploadPartModel, err error) {
 	// md5 将直接参与分片文件路径拼接，必须校验，防止路径穿越写入/删除任意目录
@@ -418,6 +427,11 @@ func UploadPart(ctx context.Context, in *UploadPartParams) (res *UploadPartModel
 		err = gerror.New("md5格式不正确")
 		return
 	}
+
+	// 必须在读取进度前加锁：并发分片若各自基于旧进度写回，会互相覆盖已上传索引
+	lock := multipartProgressLock(in.UploadId)
+	lock.Lock()
+	defer lock.Unlock()
 
 	in.mp, err = GetMultipartProgress(ctx, in.UploadId)
 	if err != nil {
@@ -427,13 +441,12 @@ func UploadPart(ctx context.Context, in *UploadPartParams) (res *UploadPartModel
 		err = gerror.New("分片事件不存在，请重新上传！")
 		return
 	}
-
-	// 升级前写入的事件缓存可能带非法 md5
-	if !isMd5(in.Md5) {
-		err = gerror.New("文件md5值格式不正确")
+	// 上传事件按“md5:会员ID:应用@驱动”生成，必须与当前调用者一致，否则视为他人上传事件
+	if in.UploadId != GenUploadId(ctx, in.Md5) {
+		err = gerror.New("分片事件不存在，请重新上传！")
 		return
 	}
-
+	// 上传事件的 md5 必须与调用方声明一致，防止改造 uploadId 绕过归属校验
 	if !strings.EqualFold(in.Md5, in.mp.Meta.Md5) {
 		err = gerror.New("分片与上传事件不匹配")
 		return

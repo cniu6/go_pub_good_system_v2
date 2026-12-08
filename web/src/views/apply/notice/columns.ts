@@ -1,6 +1,7 @@
 import { h } from 'vue';
 import { NAvatar, NAvatarGroup, NTooltip } from 'naive-ui';
 import { renderOptionTag } from '@/utils';
+import { sanitizeHtml } from '@/utils/sanitizeHtml';
 
 export const columns = [
   {
@@ -14,7 +15,7 @@ export const columns = [
     render(row) {
       return h('p', { id: 'app' }, [
         h('div', {
-          innerHTML: '<div style="white-space: pre-wrap">' + row.title + '</div>',
+          innerHTML: '<div>' + sanitizeHtml(row.title) + '</div>',
         }),
       ]);
     },

@@ -8,6 +8,8 @@ package sys
 import (
 	"context"
 	"fmt"
+	"strings"
+
 	"hotgo/internal/consts"
 	"hotgo/internal/dao"
 	"hotgo/internal/global"
@@ -159,7 +161,7 @@ func (s *sSysLog) AnalysisLog(ctx context.Context) entity.SysLog {
 		module     = mctx.Module
 		clientIp   = location.GetClientIp(request)
 		postData   = gjson.New(consts.NilJsonToString)
-		getData    = gjson.New(request.URL.Query())
+		getData    = redactSensitiveJson(gjson.New(request.URL.Query()))
 		headerData = gjson.New(consts.NilJsonToString)
 		errorData  = gjson.New(consts.NilJsonToString)
 		data       entity.SysLog
@@ -208,12 +210,8 @@ func (s *sSysLog) AnalysisLog(ctx context.Context) entity.SysLog {
 	if postData.IsNil() || len(postData.Map()) == 0 {
 		postData = gjson.New(consts.NilJsonToString)
 	} else {
-		// 隐藏明文显示的密码
-		for k := range postData.Map() {
-			if gstr.ContainsI(k, "password") {
-				postData.MustSet(k, "******")
-			}
-		}
+		// 递归隐藏密码、密钥、令牌等敏感字段，配置保存等请求的敏感值在嵌套 map 中
+		postData = redactSensitiveJson(postData)
 	}
 
 	// 当前登录用户
@@ -280,6 +278,59 @@ func (s *sSysLog) SimplifyHeaderParams(data *gjson.Json) *gjson.Json {
 	return data
 }
 
+// sensitiveKeyParts 命中以下片段的字段一律在日志中脱敏
+var sensitiveKeyParts = []string{
+	"password", "passwd", "secret", "token", "authorization", "cookie", "privatekey", "accesskey", "apikey", "sign",
+}
+
+// redactSensitiveJson 递归脱敏 json 中的敏感字段
+func redactSensitiveJson(data *gjson.Json) *gjson.Json {
+	if data == nil || data.IsNil() {
+		return data
+	}
+	return gjson.New(redactSensitiveValue(data.Map()))
+}
+
+func redactSensitiveValue(value interface{}) interface{} {
+	switch v := value.(type) {
+	case map[string]interface{}:
+		for key, item := range v {
+			if isSensitiveKey(key) {
+				v[key] = "******"
+				continue
+			}
+			v[key] = redactSensitiveValue(item)
+		}
+		return v
+	case []interface{}:
+		for i := range v {
+			v[i] = redactSensitiveValue(v[i])
+		}
+		return v
+	case map[interface{}]interface{}:
+		for key, item := range v {
+			if isSensitiveKey(gconv.String(key)) {
+				v[key] = "******"
+				continue
+			}
+			v[key] = redactSensitiveValue(item)
+		}
+		return v
+	default:
+		return v
+	}
+}
+
+func isSensitiveKey(key string) bool {
+	lower := strings.ToLower(key)
+	for _, part := range sensitiveKeyParts {
+		if strings.Contains(lower, part) {
+			return true
+		}
+	}
+	return false
+}
+
 // View 获取指定请求日志信息
 func (s *sSysLog) View(ctx context.Context, in *sysin.LogViewInp) (res *sysin.LogViewModel, err error) {
 	mod := s.Model(ctx)
@@ -320,12 +371,10 @@ func (s *sSysLog) View(ctx context.Context, in *sysin.LogViewInp) (res *sysin.Lo
 		   ]
 		}`)
 	}
-	if contexts.GetRoleKey(ctx) != consts.SuperRoleKey && res.HeaderData != nil {
-		res.HeaderData.MustRemove("Authorization")
-		res.HeaderData.MustRemove("authorization")
-		res.HeaderData.MustRemove("Cookie")
-		res.HeaderData.MustRemove("cookie")
-	}
+	// 详情可能回放原始请求，任何角色都只返回脱敏后的数据
+	res.GetData = redactSensitiveJson(res.GetData)
+	res.PostData = redactSensitiveJson(res.PostData)
+	res.HeaderData = s.SimplifyHeaderParams(res.HeaderData)
 	return
 }
 

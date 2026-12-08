@@ -25,6 +25,7 @@ import (
 	"hotgo/internal/library/hgorm"
 	"hotgo/internal/library/hgorm/handler"
 	"hotgo/internal/library/hgorm/hook"
+	"hotgo/internal/library/token"
 	"hotgo/internal/model/entity"
 	"hotgo/internal/model/input/adminin"
 	"hotgo/internal/model/input/sysin"
@@ -361,6 +362,11 @@ func (s *sAdminMember) UpdatePwd(ctx context.Context, in *adminin.MemberUpdatePw
 		err = gerror.Wrap(err, "更新登录密码失败，请稍后重试！")
 		return
 	}
+
+	// 密码已变更，使该账号所有旧会话立即失效，避免泄露的令牌继续使用
+	if err = token.RevokeUser(ctx, consts.AppAdmin, memberId); err != nil {
+		g.Log().Warningf(ctx, "修改密码后清理登录令牌失败 memberId:%v err:%+v", memberId, err)
+	}
 	return
 }
 
@@ -388,6 +394,11 @@ func (s *sAdminMember) ResetPwd(ctx context.Context, in *adminin.MemberResetPwdI
 	if _, err = s.FilterAuthModel(ctx, memberId).WherePri(in.Id).Data(update).Update(); err != nil {
 		err = gerror.Wrap(err, "用户密码重置失败，请稍后重试！")
 		return
+	}
+
+	// 管理员重置目标账号密码后，让目标账号的旧会话全部失效
+	if err = token.RevokeUser(ctx, consts.AppAdmin, in.Id); err != nil {
+		g.Log().Warningf(ctx, "重置密码后清理登录令牌失败 memberId:%v err:%+v", in.Id, err)
 	}
 	return
 }
@@ -604,13 +615,14 @@ func (s *sAdminMember) Edit(ctx context.Context, in *adminin.MemberEditInp) (err
 // View 获取用户信息
 func (s *sAdminMember) View(ctx context.Context, in *adminin.MemberViewInp) (res *adminin.MemberViewModel, err error) {
 	cols := dao.AdminMember.Columns()
-	if err = s.FilterAuthModel(ctx, contexts.GetUserId(ctx)).FieldsEx(cols.PasswordHash, cols.Salt).Hook(hook.MemberInfo).WherePri(in.Id).Scan(&res); err != nil {
+	if err = s.FilterAuthModel(ctx, contexts.GetUserId(ctx)).FieldsEx(cols.PasswordHash, cols.Salt, cols.PasswordResetToken).Hook(hook.MemberInfo).WherePri(in.Id).Scan(&res); err != nil {
 		err = gerror.Wrap(err, "获取用户信息失败，请稍后重试！")
 		return
 	}
 	if res != nil {
 		res.PasswordHash = ""
 		res.Salt = ""
+		res.PasswordResetToken = ""
 	}
 	return
 }
@@ -656,7 +668,7 @@ func (s *sAdminMember) List(ctx context.Context, in *adminin.MemberListInp) (lis
 		mod = mod.WhereBetween(cols.CreatedAt, gtime.New(in.CreatedAt[0]), gtime.New(in.CreatedAt[1]))
 	}
 
-	if err = mod.FieldsEx(cols.PasswordHash, cols.Salt).Hook(hook.MemberInfo).Page(in.Page, in.PerPage).OrderDesc(cols.Id).ScanAndCount(&list, &totalCount, true); err != nil {
+	if err = mod.FieldsEx(cols.PasswordHash, cols.Salt, cols.PasswordResetToken).Hook(hook.MemberInfo).Page(in.Page, in.PerPage).OrderDesc(cols.Id).ScanAndCount(&list, &totalCount, true); err != nil {
 		err = gerror.Wrap(err, "获取用户列表失败！")
 		return
 	}
@@ -664,6 +676,7 @@ func (s *sAdminMember) List(ctx context.Context, in *adminin.MemberListInp) (lis
 	for _, v := range list {
 		v.PasswordHash = ""
 		v.Salt = ""
+		v.PasswordResetToken = ""
 		columns, err := dao.AdminMemberPost.Ctx(ctx).Fields(dao.AdminMemberPost.Columns().PostId).Where(dao.AdminMemberPost.Columns().MemberId, v.Id).Array()
 		if err != nil {
 			err = gerror.Wrap(err, "获取用户岗位数据失败！")

@@ -81,7 +81,7 @@ type MemberUpdatePwdInp struct {
 
 // MemberResetPwdInp 重置密码
 type MemberResetPwdInp struct {
-	Password string `json:"password" v:"required#密码不能为空"  dc:"密码"`
+	Password string `json:"password" v:"required|length:6,16#密码不能为空#密码需在6~16之间" dc:"密码"`
 	Id       int64  `json:"id" dc:"用户ID"`
 }
 

@@ -65,62 +65,127 @@ func (s *sAdminOrder) AcceptRefund(ctx context.Context, in *adminin.OrderAcceptR
 		return
 	}
 
-	// 同意退款：先校验余额并发起三方退款，避免在本地事务中执行外部请求
-	if in.Status == consts.OrderStatusReturned {
-		var member *entity.AdminMember
-		if err = dao.AdminMember.Ctx(ctx).
-			Fields(dao.AdminMember.Columns().Balance).
-			Where(dao.AdminMember.Columns().Id, view.MemberId).
-			Scan(&member); err != nil {
-			err = gerror.Wrap(err, consts.ErrorORM)
-			return
+	// 拒绝退款：仅更新订单状态
+	if in.Status != consts.OrderStatusReturned {
+		update := g.Map{
+			dao.AdminOrder.Columns().Status:             in.Status,
+			dao.AdminOrder.Columns().RejectRefundReason: in.RejectRefundReason,
 		}
-		if member == nil {
-			err = gerror.New("用户不存在")
-			return
-		}
-		if member.Balance < view.Money {
-			err = gerror.New("用户余额不足，无法完成退款扣减")
-			return
-		}
-
-		// 三方退款成功后本地事务若失败，可通过支付日志的退款记录进行人工核对
-		if _, err = service.PayRefund().Refund(ctx, &payin.PayRefundInp{
-			OrderSn:     view.OrderSn,
-			RefundMoney: view.Money,
-			Reason:      view.RefundReason,
-			Remark:      in.Remark,
-		}); err != nil {
-			return
-		}
+		_, err = s.Model(ctx).Where(dao.AdminOrder.Columns().Id, in.Id).Data(update).Update()
+		return
 	}
 
+	// 同意退款：先在本地事务内原子扣减余额并置为退款中，
+	// 事务提交后再调用三方退款（外部请求不能放在本地事务中）。
 	err = g.DB().Transaction(ctx, func(ctx context.Context, tx gdb.TX) (err error) {
-		// 同意退款
-		if in.Status == consts.OrderStatusReturned {
-			// 更新余额
+		// 条件更新保证并发下只有一个请求能进入退款中状态
+		result, err := s.Model(ctx).
+			Where(dao.AdminOrder.Columns().Id, in.Id).
+			Where(dao.AdminOrder.Columns().Status, consts.OrderStatusReturnRequest).
+			Data(g.Map{dao.AdminOrder.Columns().Status: consts.OrderStatusReturning}).
+			Update()
+		if err != nil {
+			return err
+		}
+		affected, err := result.RowsAffected()
+		if err != nil {
+			return err
+		}
+		if affected == 0 {
+			return gerror.New("订单退款状态已被处理，请勿重复操作")
+		}
+
+		// SaveBalance 内部使用 WhereGTE + Decrement 条件扣减，余额不足时直接返回错误并回滚事务
+		_, err = service.AdminCreditsLog().SaveBalance(ctx, &adminin.CreditsLogSaveBalanceInp{
+			MemberId:    view.MemberId,
+			AppId:       contexts.GetModule(ctx),
+			AddonsName:  contexts.GetAddonName(ctx),
+			CreditGroup: consts.CreditGroupBalanceRefund,
+			Num:         -view.Money,
+			MapId:       view.Id,
+			Remark:      fmt.Sprintf("余额退款:%v", in.Remark),
+		})
+		if err != nil {
+			return err
+		}
+
+		update := g.Map{
+			dao.AdminOrder.Columns().RejectRefundReason: in.RejectRefundReason,
+		}
+		_, err = s.Model(ctx).Where(dao.AdminOrder.Columns().Id, in.Id).Data(update).Update()
+		return
+	})
+	if err != nil {
+		return
+	}
+
+	// 三方退款失败：补偿回滚本地扣减与订单状态，使订单可重新受理。
+	// 若支付退款记录已存在（三方实际已退款，仅本地落库失败），则不能回退余额，
+	// 只需把订单置为已退款并提示人工核对。
+	compensate := func(compensateErr error) {
+		refundCount, countErr := dao.PayRefund.Ctx(ctx).
+			Where(dao.PayRefund.Columns().OrderSn, view.OrderSn).
+			Where(dao.PayRefund.Columns().Status, consts.RefundStatusAgree).
+			Count()
+		if countErr != nil {
+			g.Log().Errorf(ctx, "订单[%v]查询退款记录失败，暂停自动补偿 err:%+v", view.OrderSn, countErr)
+			return
+		}
+		if refundCount > 0 {
+			// 外部退款已成功：保留余额扣减，仅修正订单状态
+			_, e := s.Model(ctx).
+				Where(dao.AdminOrder.Columns().Id, in.Id).
+				Where(dao.AdminOrder.Columns().Status, consts.OrderStatusReturning).
+				Data(g.Map{dao.AdminOrder.Columns().Status: consts.OrderStatusReturned}).
+				Update()
+			if e != nil {
+				g.Log().Errorf(ctx, "订单[%v]三方退款记录已存在但订单状态修正失败，需人工核对 err:%+v", view.OrderSn, e)
+			}
+			return
+		}
+		if e := g.DB().Transaction(ctx, func(ctx context.Context, tx gdb.TX) (err error) {
+			// 先加回余额
 			_, err = service.AdminCreditsLog().SaveBalance(ctx, &adminin.CreditsLogSaveBalanceInp{
 				MemberId:    view.MemberId,
 				AppId:       contexts.GetModule(ctx),
 				AddonsName:  contexts.GetAddonName(ctx),
 				CreditGroup: consts.CreditGroupBalanceRefund,
-				Num:         -view.Money,
+				Num:         view.Money,
 				MapId:       view.Id,
-				Remark:      fmt.Sprintf("余额退款:%v", in.Remark),
+				Remark:      fmt.Sprintf("三方退款失败，余额回退:%v", in.Remark),
 			})
 			if err != nil {
 				return err
 			}
+			// 仅回滚仍在处理中的订单，避免覆盖管理员的其他处理
+			_, err = s.Model(ctx).
+				Where(dao.AdminOrder.Columns().Id, in.Id).
+				Where(dao.AdminOrder.Columns().Status, consts.OrderStatusReturning).
+				Data(g.Map{dao.AdminOrder.Columns().Status: consts.OrderStatusReturnRequest}).
+				Update()
+			return
+		}); e != nil {
+			g.Log().Errorf(ctx, "订单[%v]三方退款失败后本地补偿失败，需人工核对 err:%+v", view.OrderSn, e)
 		}
+		g.Log().Warningf(ctx, "订单[%v]三方退款失败，已尝试回退本地余额与订单状态 err:%+v", view.OrderSn, compensateErr)
+	}
 
-		update := g.Map{
-			dao.AdminOrder.Columns().Status:             in.Status,
-			dao.AdminOrder.Columns().RejectRefundReason: in.RejectRefundReason,
-		}
-
-		_, err = s.Model(ctx).Where(dao.AdminOrder.Columns().Id, in.Id).Data(update).Update()
+	if _, err = service.PayRefund().Refund(ctx, &payin.PayRefundInp{
+		OrderSn:     view.OrderSn,
+		RefundMoney: view.Money,
+		Reason:      view.RefundReason,
+		Remark:      in.Remark,
+	}); err != nil {
+		compensate(err)
 		return
-	})
+	}
+
+	// 三方退款成功：置为已退款
+	_, err = s.Model(ctx).
+		Where(dao.AdminOrder.Columns().Id, in.Id).
+		Where(dao.AdminOrder.Columns().Status, consts.OrderStatusReturning).
+		Data(g.Map{dao.AdminOrder.Columns().Status: consts.OrderStatusReturned}).
+		Update()
 	return
 }
 
@@ -171,6 +236,14 @@ func (s *sAdminOrder) PayNotify(ctx context.Context, in *payin.NotifyCallFuncInp
 		// 已处理过的订单视为重复通知，直接返回成功保证幂等
 		g.Log().Warningf(ctx, "订单[%v]已被处理，本次支付通知视为重复处理", in.Pay.OrderSn)
 		return nil
+	}
+
+	// 三方通知金额必须覆盖订单金额，否则拒绝入账（容差 0.005 元）。
+	// ActualAmount 来自已验签的回调报文，避免订单金额与支付记录金额不一致时多入账。
+	const amountTolerance = 0.005
+	if in.Pay.ActualAmount <= 0 || in.Pay.ActualAmount < models.Money-amountTolerance {
+		err = gerror.Newf("支付金额[%v]小于订单金额[%v]，拒绝入账", in.Pay.ActualAmount, models.Money)
+		return
 	}
 
 	var success bool
@@ -379,23 +452,51 @@ func (s *sAdminOrder) Export(ctx context.Context, in *adminin.OrderListInp) (err
 }
 
 // Edit 修改/新增充值订单
+// 充值订单只允许后台管理员调整；普通用户没有该路由权限，且此处再按数据范围过滤一次。
+// 已生成三方支付单的订单不允许修改金额或收款人，避免小额支付被按改后的大额入账。
 func (s *sAdminOrder) Edit(ctx context.Context, in *adminin.OrderEditInp) (err error) {
-	// 修改
+	cols := dao.AdminOrder.Columns()
 	if in.Id > 0 {
-		_, err = s.Model(ctx).
-			FieldsEx(
-				dao.AdminOrder.Columns().Id,
-				dao.AdminOrder.Columns().CreatedAt,
-			).
-			Where(dao.AdminOrder.Columns().Id, in.Id).Data(in).Update()
+		var order *entity.AdminOrder
+		if err = s.Model(ctx).Where(cols.Id, in.Id).Scan(&order); err != nil {
+			return
+		}
+		if order == nil {
+			err = gerror.New("订单不存在或无权操作")
+			return
+		}
+
+		// 支付记录生成后，金额、币种、收款人必须与支付单保持一致，只允许调整备注、退款说明和订单状态
+		if in.Money != 0 && in.Money != order.Money {
+			err = gerror.New("订单已关联支付记录，不允许修改金额")
+			return
+		}
+		if in.MemberId != 0 && in.MemberId != order.MemberId {
+			err = gerror.New("订单已关联支付记录，不允许修改收款用户")
+			return
+		}
+		if in.OrderSn != "" && in.OrderSn != order.OrderSn {
+			err = gerror.New("订单号不允许修改")
+			return
+		}
+
+		data := g.Map{
+			cols.Remark:             in.Remark,
+			cols.RefundReason:       in.RefundReason,
+			cols.RejectRefundReason: in.RejectRefundReason,
+		}
+		if in.Status > 0 {
+			data[cols.Status] = in.Status
+		}
+		_, err = s.Model(ctx).Where(cols.Id, in.Id).Data(data).Update()
 		return
 	}
 
-	// 新增
+	// 新增：由服务端生成订单号，状态固定为待付款
+	in.Status = consts.OrderStatusNotPay
+	in.OrderSn = ""
 	_, err = s.Model(ctx, &handler.Option{FilterAuth: false}).
-		FieldsEx(
-			dao.AdminOrder.Columns().Id,
-		).
+		FieldsEx(cols.Id).
 		Data(in).OmitEmptyData().Insert()
 	return
 }

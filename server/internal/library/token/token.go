@@ -9,6 +9,7 @@ import (
 	"context"
 	"fmt"
 	"strings"
+	"sync"
 
 	"github.com/gogf/gf/v2/crypto/gmd5"
 	"github.com/gogf/gf/v2/errors/gerror"
@@ -29,17 +30,28 @@ type Claims struct {
 	jwt.RegisteredClaims
 }
 
+// Token 令牌缓存值
 type Token struct {
 	ExpireAt     int64 `json:"exp"` // token过期时间
 	RefreshAt    int64 `json:"ra"`  // 刷新时间
 	RefreshCount int64 `json:"rc"`  // 刷新次数
+	Version      int64 `json:"ver"` // 登录世代，登录/注销/改密时递增，用于续期竞态校验
 }
 
 var (
 	config          *model.TokenConfig
 	errorLogin      = gerror.New("登录身份已失效，请重新登录！")
 	errorMultiLogin = gerror.New("账号已在其他地方登录，如非本人操作请及时修改登录密码！")
+	// 进程内续期锁：Memory/File 适配器没有原子条件写，靠它串行化同进程的续期与注销
+	refreshLocks = sync.Map{}
 )
+
+// lockRefresh 返回指定用户的续期互斥锁，保证同进程内续期、注销、改密不会互相覆盖
+func lockRefresh(app string, userId int64) *sync.Mutex {
+	key := fmt.Sprintf("%v:%v", app, userId)
+	actual, _ := refreshLocks.LoadOrStore(key, &sync.Mutex{})
+	return actual.(*sync.Mutex)
+}
 
 func SetConfig(c *model.TokenConfig) {
 	config = c
@@ -77,6 +89,7 @@ func Login(ctx context.Context, user *model.Identity) (string, int64, error) {
 		ExpireAt:     now.Unix() + config.Expires,
 		RefreshAt:    now.Unix(),
 		RefreshCount: 0,
+		Version:      now.UnixNano(),
 	}
 
 	if err = cache.Instance().Set(ctx, tokenKey, token, duration); err != nil {
@@ -87,6 +100,12 @@ func Login(ctx context.Context, user *model.Identity) (string, int64, error) {
 		return "", 0, err
 	}
 	return header, config.Expires, nil
+}
+
+// RevokeUser 使指定用户的所有已签发 token 失效（改密、禁用等场景）
+func RevokeUser(ctx context.Context, app string, userId int64) error {
+	_, err := cache.Instance().Remove(ctx, GetBindKey(app, userId))
+	return err
 }
 
 // Logout 注销登录
@@ -114,6 +133,11 @@ func Logout(r *ghttp.Request) (err error) {
 		tokenKey = GetTokenKey(claims.App, authKey)
 		bindKey  = GetBindKey(claims.App, claims.Id)
 	)
+
+	// 与续期协程共用一把锁，避免注销后旧令牌被异步续期写回
+	lock := lockRefresh(claims.App, claims.Id)
+	lock.Lock()
+	defer lock.Unlock()
 
 	// 删除token
 	if _, err = cache.Instance().Remove(ctx, tokenKey); err != nil {
@@ -158,15 +182,39 @@ func ParseLoginUser(r *ghttp.Request) (user *model.Identity, err error) {
 			return
 		}
 
-		// 刷新有效期
-		tk.ExpireAt = now.Unix() + config.Expires
-		tk.RefreshAt = now.Unix()
-		tk.RefreshCount += 1
+		// 与注销共用一把锁；锁内重新读取当前令牌，确认仍是本次请求解析到的那一枚
+		lock := lockRefresh(claims.App, claims.Id)
+		lock.Lock()
+		defer lock.Unlock()
 
 		duration := time.Second * gconv.Duration(config.Expires)
+		current, getErr := cache.Instance().Get(ctx, tokenKey)
+		if getErr != nil {
+			g.Log().Warningf(ctx, "token 续期前读取失败 err:%+v", getErr)
+			return
+		}
+		if current.IsNil() || current.IsEmpty() {
+			return
+		}
+		var latest Token
+		if scanErr := current.Scan(&latest); scanErr != nil || latest.Version != tk.Version {
+			return
+		}
 
-		// 在协程里执行，写外层 err 会数据竞争
-		if setErr := cache.Instance().Set(ctx, tokenKey, tk, duration); setErr != nil {
+		if !config.MultiLogin {
+			origin, bindErr := cache.Instance().Get(ctx, bindKey)
+			if bindErr != nil || origin == nil || origin.IsEmpty() || origin.String() != tokenKey {
+				// 已经被其他登录顶掉或已注销，不再续期，更不能把绑定抢回来
+				return
+			}
+		}
+
+		// 刷新有效期
+		latest.ExpireAt = now.Unix() + config.Expires
+		latest.RefreshAt = now.Unix()
+		latest.RefreshCount += 1
+
+		if setErr := cache.Instance().Set(ctx, tokenKey, &latest, duration); setErr != nil {
 			g.Log().Warningf(ctx, "token 续期失败 err:%+v", setErr)
 			return
 		}
