@@ -12,16 +12,17 @@
 
 ### 缓存驱动
 
-> 系统默认的缓存驱动为file，目前已支持：memory|redis|file等多种驱动。请自行选择适合你的驱动使用。
+> 系统默认缓存驱动为 `auto`：优先使用 Redis，开发/单机环境连接不到 Redis 时降级为进程内 memory。当前支持 `auto|redis|sql|file|memory`，旧配置中的 `pgsql` 兼容映射为 `sql`。SQL、file、memory 仅适合单机过渡或测试；集群必须使用 Redis。
 
-- 配置文件：server/config/config.yaml
+- 配置文件：`server/config/config.yaml`
 
 ```yaml
-#缓存
 cache:
-  adapter: "file"                    # 缓存驱动方式，支持：memory|redis|file，不填默认memory
-  fileDir: "./storage/cache"         # 文件缓存路径，adapter=file时必填
+  adapter: "auto"                    # auto|redis|sql|file|memory
+  fileDir: "./config/storage/cache"  # adapter=file 时使用
 ```
+
+Redis 是唯一提供跨实例限速、Pub/Sub 和分布式锁的驱动；SQL 只复用业务库保存缓存，启动时会创建 `hg_sys_cache`，不能替代 Redis 的集群能力。
 
 #### 使用方式
 ```go

@@ -31,7 +31,7 @@ build.bat skipweb
 - 在后台菜单「访问限速」中按应用、HTTP 方法和去掉部署前缀后的注册路径配置接口。例如后台字典接口使用 `GET /dictData/option/{Type}`，不要填写某个实际参数值。同一 IP 桶组必须使用相同速率和突发值。关闭单条接口规则只关闭它的 IP 桶，不会取消账号限速或鉴权。
 - 档位接口覆盖可只填速率或突发值；两项都留空即移除接口覆盖。删除数据库同名规则或档位可回到 YAML 默认；全局开关和可信代理也可分别恢复部署默认。
 
-已有数据库先执行当前数据库类型对应的 `config/storage/data/upgrade/api_rate_limit_*.sql`。按 `config.example.yaml` 的 `rateLimit` 段设置部署默认，后台只保存覆盖项。多实例部署使用同一数据库、Redis 和限速默认配置，并启用 `system.isCluster`。保存后本节点立即生效，其他节点收到 Redis 通知后刷新；漏收通知的节点每 30 秒检查一次数据库版本。超限返回 HTTP 429 和 `Retry-After`；Redis 故障时受保护请求返回 HTTP 503，不进入业务处理。页面统计为当前节点的令牌桶检查次数，不是集群请求总量。
+已有数据库先执行当前数据库类型对应的 `config/storage/data/upgrade/api_rate_limit_*.sql`。按 `config.example.yaml` 的 `rateLimit` 段设置部署默认，后台只保存覆盖项。单机开发使用 `auto`、SQL、file 或 memory 时，限速改用进程内令牌桶，仅当前实例有效；多实例部署必须使用 Redis，与所有节点共用同一数据库、Redis 和限速默认配置，并启用 `system.isCluster`。保存后本节点立即生效，其他节点收到 Redis 通知后刷新；漏收通知的节点每 30 秒检查一次数据库版本。超限返回 HTTP 429 和 `Retry-After`；Redis 模式故障时受保护请求返回 HTTP 503，不进入业务处理。页面统计为当前节点的令牌桶检查次数，不是集群请求总量。
 
 默认直接使用 TCP 连接来源，不信任 `X-Forwarded-For`。只有经过可信反向代理时，才在后台「可信代理」或 `rateLimit.trustedProxies` 填写实际代理 IP/CIDR；代理应正确追加 `X-Forwarded-For`。应用从链尾向前查找第一个非可信地址。只有 `rateLimit.trustedProxies` 未设置时，才兼容读取 `router.admin.loginRateLimit.trustedProxies`；显式空列表表示不信任任何代理。
 

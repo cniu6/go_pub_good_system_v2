@@ -7,10 +7,14 @@ package cache
 
 import (
 	"context"
+	"fmt"
+	"strings"
+	"time"
 
+	"github.com/gogf/gf/v2/database/gredis"
 	"github.com/gogf/gf/v2/frame/g"
 	"github.com/gogf/gf/v2/os/gcache"
-	"github.com/gogf/gf/v2/os/gfile"
+	"github.com/gogf/gf/v2/util/gmode"
 	"hotgo/internal/library/cache/file"
 	"hotgo/internal/library/cache/sqlcache"
 	"hotgo/utility/simple"
@@ -40,89 +44,190 @@ func IsShared() bool {
 	return mode == "redis" || mode == "sql" || mode == "pgsql"
 }
 
-// SetAdapter 设置缓存适配器。
-// adapter 支持 auto|redis|sql|file|memory：
-//   - auto（默认）：优先 Redis，连不上时自动降级为进程内内存缓存，开发环境无需任何外部依赖
-//   - redis：强制 Redis，连不上直接拒绝启动，生产环境推荐
-//   - sql：使用业务库（MySQL/PostgreSQL），无 Redis 时的过渡方案
-//   - file/memory：仅本机单进程调试
-func SetAdapter(ctx context.Context) {
-	adapter, resolved := resolveAdapter(ctx)
-
-	g.DB().GetCache().SetAdapter(adapter)
-
-	cache = gcache.New()
-	cache.SetAdapter(adapter)
-	mode = resolved
-
-	// 登录会话、限速、分布式锁都要求多个实例看到同一份状态，
-	// 单机驱动在多实例部署时会各自为政，导致改密后旧令牌在别的实例继续有效。
-	if simple.IsCluster(ctx) && !IsShared() {
-		g.Log().Fatalf(ctx,
-			"检测到集群部署，但缓存驱动为[%v]。请将 cache.adapter 设为 redis（无 Redis 时用 sql），否则登录会话、限速、锁无法跨实例共享。", resolved)
-		return
-	}
-
-	g.Log().Debugf(ctx, "cache adapter initialized: %v", resolved)
+// prefixKeyLister 允许适配器高效按前缀枚举键。
+type prefixKeyLister interface {
+	KeysByPrefix(ctx context.Context, prefix string) ([]string, error)
 }
 
-// resolveAdapter 解析并创建缓存适配器
-func resolveAdapter(ctx context.Context) (gcache.Adapter, string) {
-	name := g.Cfg().MustGet(ctx, "cache.adapter", "auto").String()
-	switch name {
-	case "auto", "":
-		if err := pingRedis(ctx); err == nil {
-			return gcache.NewAdapterRedis(g.Redis()), "redis"
+// KeysByPrefix 统一按前缀枚举缓存键。
+// Redis 使用 SCAN，避免 KEYS * 阻塞 Redis；SQL 走索引范围查询；其它驱动再退化为全量 Keys 过滤。
+func KeysByPrefix(ctx context.Context, adapter gcache.Adapter, adapterMode, prefix string) ([]string, error) {
+	if adapterMode == "redis" {
+		// Test doubles and custom adapters may provide their own safe enumerator;
+		// prefer it so migration does not reach global Redis state unexpectedly.
+		if lister, ok := adapter.(prefixKeyLister); ok {
+			return lister.KeysByPrefix(ctx, prefix)
 		}
-		g.Log().Warning(ctx,
-			"未检测到可用的 Redis，已自动使用进程内内存缓存。该模式仅适合开发/单机调试；生产或集群请配置 cache.adapter=redis（无 Redis 时用 sql）。")
-		return gcache.NewAdapterMemory(), "memory"
-	case "redis":
-		if err := pingRedis(ctx); err != nil {
-			g.Log().Fatalf(ctx, "Redis 连接失败，缓存驱动为 redis。请检查 redis.default.address/pass，或把 cache.adapter 改为 auto 让开发环境自动降级：%+v", err)
-			return nil, "redis"
-		}
-		return gcache.NewAdapterRedis(g.Redis()), "redis"
-	case "pgsql", "sql":
-		dbType := g.DB().GetConfig().Type
-		if !sqlcache.IsSupported(dbType) {
-			g.Log().Fatalf(ctx, "SQL 缓存不支持当前数据库类型[%v]，请使用 redis 或 mysql/postgresql", dbType)
-			return nil, "sql"
-		}
-		sqlAdapter, ok := sqlcache.New(g.DB()).(*sqlcache.Adapter)
-		if !ok {
-			g.Log().Fatalf(ctx, "SQL 缓存初始化失败")
-			return nil, "sql"
-		}
-		if err := sqlAdapter.EnsureTable(ctx); err != nil {
-			g.Log().Fatalf(ctx, "初始化 SQL 缓存表失败，请检查数据库权限：%+v", err)
-			return nil, "sql"
-		}
-		g.Log().Warning(ctx, "正在使用 SQL 数据库作为缓存驱动，性能远低于 Redis，仅建议在无 Redis 的过渡期使用")
-		return sqlAdapter, "sql"
-	case "file":
-		fileDir := g.Cfg().MustGet(ctx, "cache.fileDir").String()
-		if fileDir == "" {
-			g.Log().Fatal(ctx, "file path must be configured for file caching.")
-			return nil, "file"
-		}
-		if !gfile.Exists(fileDir) {
-			if err := gfile.Mkdir(fileDir); err != nil {
-				g.Log().Fatalf(ctx, "failed to create the cache directory. procedure, err:%+v", err)
-				return nil, "file"
+		var cursor uint64
+		set := make(map[string]struct{})
+		for {
+			if err := ctx.Err(); err != nil {
+				return nil, err
+			}
+			next, batch, err := g.Redis().Scan(ctx, cursor, gredis.ScanOption{
+				Match: prefix + "*",
+				Count: 200,
+			})
+			if err != nil {
+				return nil, err
+			}
+			for _, key := range batch {
+				set[key] = struct{}{}
+			}
+			cursor = next
+			if cursor == 0 {
+				keys := make([]string, 0, len(set))
+				for key := range set {
+					keys = append(keys, key)
+				}
+				return keys, nil
 			}
 		}
-		return file.NewAdapterFile(fileDir), "file"
-	case "memory":
-		return gcache.NewAdapterMemory(), "memory"
-	default:
-		g.Log().Fatalf(ctx, "不支持的缓存驱动[%v]，可选：auto|redis|sql|file|memory", name)
-		return nil, name
 	}
+
+	if lister, ok := adapter.(prefixKeyLister); ok {
+		return lister.KeysByPrefix(ctx, prefix)
+	}
+
+	raw, err := adapter.Keys(ctx)
+	if err != nil {
+		return nil, err
+	}
+	keys := make([]string, 0, len(raw))
+	for _, value := range raw {
+		key := fmt.Sprint(value)
+		if strings.HasPrefix(key, prefix) {
+			keys = append(keys, key)
+		}
+	}
+	return keys, nil
+}
+
+// SetAdapter 在启动时初始化缓存。auto 仅在非生产、非集群环境允许回退内存。
+// 失败返回错误，不发布半初始化实例；该方法不是运行时热切换接口。
+func SetAdapter(ctx context.Context) (err error) {
+	defer func() {
+		if recovered := recover(); recovered != nil {
+			err = fmt.Errorf("初始化缓存失败，请检查缓存与数据库配置: %v", recovered)
+		}
+	}()
+	adapter, resolved, err := resolveAdapter(ctx)
+	if err != nil {
+		return err
+	}
+
+	// SQL 缓存不能替代集群发布订阅与共享限速。
+	if simple.IsCluster(ctx) && resolved != "redis" {
+		return fmt.Errorf("集群模式必须使用 Redis，当前缓存驱动为 %q", resolved)
+	}
+	if hasDatabaseConfig(ctx) {
+		g.DB().GetCache().SetAdapter(adapter)
+	}
+	cache = gcache.NewWithAdapter(adapter)
+	mode = resolved
+	g.Log().Infof(ctx, "cache adapter initialized: %s", resolved)
+	return nil
+}
+
+// resolveAdapter 解析适配器，显式驱动连接失败时绝不自动改用另一份缓存状态。
+func resolveAdapter(ctx context.Context) (gcache.Adapter, string, error) {
+	value, err := g.Cfg().Get(ctx, "cache.adapter", "auto")
+	if err != nil {
+		return nil, "", err
+	}
+	name := strings.ToLower(strings.TrimSpace(value.String()))
+	if simple.IsCluster(ctx) && name != "redis" && name != "auto" && name != "" {
+		return nil, "", fmt.Errorf("集群模式要求 cache.adapter=redis 或可连接 Redis 的 auto")
+	}
+	switch name {
+	case "auto", "", "redis":
+		if err = pingRedis(ctx); err == nil {
+			adapter := newRedisAdapterSafe()
+			if adapter != nil {
+				return adapter, "redis", nil
+			}
+			err = fmt.Errorf("Redis 适配器初始化失败")
+		}
+		production := gmode.IsProduct() || g.Cfg().MustGet(ctx, "system.mode").String() == "product"
+		if name == "redis" || production || simple.IsCluster(ctx) {
+			return nil, "", fmt.Errorf("Redis 不可用，拒绝切换到独立内存缓存: %w", err)
+		}
+		g.Log().Warning(ctx, "Redis 不可用，开发单实例使用内存缓存；服务重启后需要重新登录")
+		return gcache.NewAdapterMemory(), "memory", nil
+	case "pgsql", "sql":
+		if !hasDatabaseConfig(ctx) {
+			return nil, "", fmt.Errorf("SQL 缓存需要配置 database.default")
+		}
+		db := g.DB()
+		if !sqlcache.IsSupported(db.GetConfig().Type) {
+			return nil, "", fmt.Errorf("SQL 缓存仅支持 MySQL/PostgreSQL")
+		}
+		adapter := sqlcache.New(db).(*sqlcache.Adapter)
+		if err = adapter.EnsureTable(ctx); err != nil {
+			return nil, "", fmt.Errorf("初始化 SQL 缓存表失败: %w", err)
+		}
+		return adapter, "sql", nil
+	case "file":
+		value, err := g.Cfg().Get(ctx, "cache.fileDir")
+		if err != nil {
+			return nil, "", err
+		}
+		if value == nil || strings.TrimSpace(value.String()) == "" {
+			return nil, "", fmt.Errorf("文件缓存需要配置 cache.fileDir")
+		}
+		return file.NewAdapterFile(value.String()), "file", nil
+	case "memory":
+		return gcache.NewAdapterMemory(), "memory", nil
+	default:
+		return nil, "", fmt.Errorf("不支持的缓存驱动 %q，可选 auto|redis|sql|file|memory", name)
+	}
+}
+
+// hasRedisConfig 判断是否配置了可创建客户端的 Redis 地址，避免 auto 模式直接调用 g.Redis() 触发 panic。
+func hasRedisConfig(ctx context.Context) bool {
+	if configured, ok := gredis.GetConfig(); ok && configured.Address != "" {
+		return true
+	}
+	value, err := g.Cfg().Get(ctx, "redis.default.address")
+	if err == nil && value != nil && strings.TrimSpace(value.String()) != "" {
+		return true
+	}
+	return false
+}
+
+// hasDatabaseConfig 判断是否配置了业务数据库，开发零依赖模式下避免调用 g.DB() 触发 panic。
+func hasDatabaseConfig(ctx context.Context) bool {
+	for _, key := range []string{"database.default.link", "database.default.type"} {
+		value, err := g.Cfg().Get(ctx, key)
+		if err == nil && value != nil && strings.TrimSpace(value.String()) != "" {
+			return true
+		}
+	}
+	return false
+}
+
+// newRedisAdapterSafe 创建 Redis 适配器，配置异常时返回 nil 而不是 panic。
+func newRedisAdapterSafe() (adapter gcache.Adapter) {
+	defer func() {
+		if recover() != nil {
+			adapter = nil
+		}
+	}()
+	return gcache.NewAdapterRedis(g.Redis())
 }
 
 // pingRedis 验证 Redis 是否可用
-func pingRedis(ctx context.Context) error {
-	_, err := g.Redis().Do(ctx, "PING")
+func pingRedis(ctx context.Context) (err error) {
+	if !hasRedisConfig(ctx) {
+		return fmt.Errorf("redis.default.address 未配置")
+	}
+	defer func() {
+		if r := recover(); r != nil {
+			err = fmt.Errorf("创建 Redis 客户端失败: %v", r)
+		}
+	}()
+	probeCtx, cancel := context.WithTimeout(ctx, 2*time.Second)
+	defer cancel()
+	_, err = g.Redis().Do(probeCtx, "PING")
 	return err
 }

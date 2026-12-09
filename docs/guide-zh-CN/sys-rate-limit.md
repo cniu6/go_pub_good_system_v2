@@ -1,6 +1,6 @@
 # 访问限速
 
-HotGo 对后台 API、普通 API、健康检查和插件 HTTP 路由做分层令牌桶限速。令牌状态保存在 Redis，由 Lua 脚本原子执行。
+HotGo 对后台 API、普通 API、健康检查和插件 HTTP 路由做分层令牌桶限速。Redis 模式下令牌状态保存在 Redis，由 Lua 脚本原子执行；SQL、file、memory 和 auto 降级模式使用进程内令牌桶，仅对当前实例生效。集群部署必须使用 Redis。
 
 ## 作用范围
 
@@ -34,7 +34,8 @@ HotGo 对后台 API、普通 API、健康检查和插件 HTTP 路由做分层令
 ## 超限与故障
 
 - 超限：返回 HTTP 429 和 `Retry-After`，业务处理不执行。
-- Redis 连接、超时或 Lua 错误：返回 HTTP 503，业务处理不执行，不降级为进程内计数。
+- Redis 模式连接、超时或 Lua 错误：返回 HTTP 503，业务处理不执行，保持 fail-closed。
+- 非 Redis 单机模式：使用进程内令牌桶，不会因为缺少 Redis 返回 503，但限速状态不会跨实例共享。
 
 ## 可信代理
 
@@ -45,6 +46,6 @@ HotGo 对后台 API、普通 API、健康检查和插件 HTTP 路由做分层令
 
 ## 部署与升级
 
-- 需要 Redis。
-- 多实例部署：所有节点共用同一数据库和 Redis，并启用 `system.isCluster`。策略保存后本节点立即生效，其他节点通过 Redis 通知刷新；漏收通知的节点每 30 秒检查一次数据库版本。
+- 生产/多实例部署需要 Redis，并启用 `system.isCluster`；SQL、file、memory 仅适合单实例，集群配置会在启动时拒绝。
+- 单机开发可使用 `auto`、SQL、file 或 memory，限速会使用进程内令牌桶。多实例部署：所有节点共用同一数据库和 Redis，并启用 `system.isCluster`。策略保存后本节点立即生效，其他节点通过 Redis 通知刷新；漏收通知的节点每 30 秒检查一次数据库版本。
 - 已有数据库先执行对应类型的升级脚本：`server/config/storage/data/upgrade/api_rate_limit_mysql.sql`、`api_rate_limit_pgsql.sql` 或 `api_rate_limit_sqlite.sql`。

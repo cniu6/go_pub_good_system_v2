@@ -38,7 +38,9 @@ var (
 		>> 释放casbin权限，用于清理无效的权限设置  [go run main.go tools -m=casbin -a1=refresh]
 		>> 打印所有打包的资源文件列表  [go run main.go tools -m=gres -a1=dump]
 		>> 打印指定打包的资源文件内容  [go run main.go tools -m=gres -a1=content -a2=resource/template/home/index.html]
-		>> 缓存驱动迁移（如 file 切到 redis），先加 -a3=dry 预览  [go run main.go tools -m=cache -a1=file -a2=redis -a3=dry]
+		>> 缓存迁移（离线工具，先停服并备份源数据）：先 dry-run 预览  [go run main.go tools -m=cache -a1=file -a2=redis -a3=dry]
+		>> 正式复制（默认不覆盖、不删源，冲突即失败）  [go run main.go tools -m=cache -a1=file -a2=redis]
+		>> 显式覆盖目标冲突并删源  [go run main.go tools -m=cache -a1=file -a2=redis -a3=overwrite -a4=delete-source]
 		---------------------------------------------------------------------------------
 		升级更新
 		>> 修复菜单关系树  [go run main.go up -m=fix -a1=menuTree]

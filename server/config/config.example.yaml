@@ -157,8 +157,8 @@ router:
       "/provinces/select",              # 动态省市区选项
       "/provinces/cityLabel",           # 动态解析省市区名称
       "/member/option",                 # 用户选项
-      "/site/sessionList",              # 我的登录设备（仅返回当前用户自己的会话）
-      "/site/kickSession",              # 踢出登录设备（跨账号操作在接口内校验权限）
+      "/site/sessionList",              # 登录设备列表（跨账号查看由接口校验数据权限）
+      "/site/kickSession",              # 踢出登录设备（跨账号操作由接口校验数据权限）
       "/site/updateLoginMode",          # 切换登录模式（接口内仅允许超管）
     ]
   # 接口
@@ -183,7 +183,7 @@ router:
     exceptLogin: [ ]
 
 
-# 全 API 分层限速：Redis/Lua 共享令牌桶；Redis 故障时受限请求返回 503
+# 全 API 分层限速：Redis/Lua 模式共享令牌桶；非 Redis 单机模式使用进程内令牌桶
 rateLimit:
   enabled: true
   # 默认仅使用 TCP 连接来源；只填写实际可信代理源地址或 CIDR
@@ -225,7 +225,7 @@ cache:
   # redis：强制 Redis，连不上直接拒绝启动（生产推荐）。
   # sql：复用 MySQL/PostgreSQL 充当缓存，启动时自动建 hg_sys_cache 表，无 Redis 时的过渡方案。
   # file/memory：仅本机单进程调试；集群部署（system.isCluster=true）下会被拒绝启动。
-  # 限速会跟随缓存驱动：非 redis/sql 时自动改用进程内限速，不会因缺 Redis 返回 503。
+  # 限速会跟随缓存驱动：仅 redis 使用共享 Lua；sql/file/memory/auto 降级时使用进程内限速。
   adapter: "auto"
   fileDir: "./config/storage/cache"         # 文件缓存路径，adapter=file时必填
 

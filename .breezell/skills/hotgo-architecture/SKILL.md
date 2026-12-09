@@ -19,7 +19,7 @@ description: 了解 HotGo 系统架构、功能归属、服务启动/请求/关�
 - `internal/cmd/`：组织 `all`、`http`、`queue`、`cron` 等命令及信号关闭流程。默认 `all` 入口并行启动 HTTP、队列和定时任务服务。
 - `api/`：GoFrame HTTP/TCP/WebSocket 接口契约；`internal/controller/`：入口控制器；`internal/service/`：业务服务接口及注册点；`internal/logic/`：业务实现；`internal/dao/`：数据访问。
 - `internal/router/`：后台、API、Home 和 WebSocket 主路由及生成路由注册；`internal/model/`：配置、实体、输入和响应等模型；`internal/consts/`：业务常量；`internal/global/`：进程级全局初始化和状态。
-- `internal/library/`：项目内基础能力，例如插件管理、权限、数据访问封装、队列、缓存、支付、存储等；`utility/`：可复用通用工具。新增能力前先查已有实现和 `AGENTS.md`，不要另造平行机制。
+- `internal/library/`：项目内基础能力，例如插件管理、权限、数据访问封装、队列、缓存、支付、存储等；`utility/`：可复用通用工具。新增能力前先查已有实现和 `AGENTS.md`，不要另造平行机制。缓存驱动由 `internal/library/cache` 统一选择；Redis 才提供跨实例限速、Pub/Sub 和分布式锁，SQL/file/memory 属于单实例过渡边界。
 - `addons/`：可插拔业务模块。单个插件拥有自己的包结构与服务入口，仍运行在主服务进程内；插件注册及启停细节见 `hotgo-addon-development`。
 
 ### 前端 `web/`

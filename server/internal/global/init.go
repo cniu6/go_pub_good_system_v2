@@ -53,7 +53,10 @@ func Init(ctx context.Context) {
 	InitTrace(ctx)
 
 	// 设置缓存适配器
-	cache.SetAdapter(ctx)
+	if err := cache.SetAdapter(ctx); err != nil {
+		g.Log().Fatalf(ctx, "初始化缓存适配器失败：%+v", err)
+		return
+	}
 
 	// 初始化功能库配置
 	service.SysConfig().InitConfig(ctx)

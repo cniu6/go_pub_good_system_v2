@@ -86,7 +86,7 @@ func (s *sSysApiRateLimit) Init(ctx context.Context) error {
 	// 缓存不是 redis/sql 时说明没有可用的共享存储，限速改为进程内实现，
 	// 否则每个请求都会因为连不上 Redis 返回 503，开发环境直接不可用。
 	s.mu.Lock()
-	if cache.IsShared() {
+	if cache.Mode() == "redis" {
 		s.allowBucket = ratelimit.Allow
 	} else {
 		limiter := ratelimit.NewMemory()

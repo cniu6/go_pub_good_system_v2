@@ -11,7 +11,7 @@
 - golang版本 >= v1.23
 - goframe版本 >=v2.9.4
 - mysql版本 >=5.7 或 postgresql版本 >=14
-- redis版本 >=6.0（**生产必需**；开发环境不装也能跑，默认 `cache.adapter: auto` 会自动降级为进程内缓存）
+- redis版本 >=6.0（**生产必需**；仅开发环境不装也能跑，默认 `cache.adapter: auto` 只在开发模式降级为进程内缓存，生产模式/集群不会降级）
 
 > 必须先看[环境搭建文档](start-environment.md)，如果安装遇到问题务必先查看[常见问题文档](start-issue.md)
 
@@ -38,11 +38,12 @@
 >
 > **2. Redis 与缓存驱动（`cache.adapter`）**
 >
-> **默认就是 Redis**，安装时需要先启动 Redis 并确认地址正确，否则服务启动会直接报错退出：
+> 默认缓存驱动为 `auto`：优先连接 Redis，连接不到时**仅开发模式（非 product、非集群）**降级为进程内内存缓存；**生产模式或集群部署下不会降级，Redis 不可用会直接拒绝启动**。生产环境请显式配置 `redis`；可选驱动为 `auto|redis|sql|file|memory`，旧配置中的 `pgsql` 等价于 `sql`：
 >
 > ```yaml
 > cache:
->   adapter: "redis"      # 默认值；可选 redis|pgsql|file|memory
+>   adapter: "auto"
+>   fileDir: "./config/storage/cache" # adapter=file 时使用
 > redis:
 >   default:
 >     address: "127.0.0.1:6379"
@@ -50,30 +51,36 @@
 >     pass: ""
 > ```
 >
-> 登录会话、限速令牌桶、分布式锁、验证码、分片上传进度都依赖缓存。默认 `auto` 会按环境自动选择，**开发环境不需要 Redis、也不需要额外建表**：
+> 登录会话、限速令牌桶、分布式锁、验证码、分片上传进度都依赖缓存。缓存层默认 `auto`：**仅开发模式**没有 Redis 时可降级为进程内内存；生产模式/集群不会降级，Redis 不可用会拒绝启动。缓存迁移等离线工具也不需要业务数据库。但**完整应用仍需配置业务数据库并导入初始化 SQL**（见下文“配置你的站点信息”），不要理解为“整个应用无数据库也能启动”。生产环境推荐显式配置 `redis`。
 >
 > | 驱动 | 配置 | 适用场景 | 说明 |
 > |------|------|----------|------|
-> | **auto（默认）** | `cache.adapter: auto` | 开发、单机调试 | 先探测 Redis，连不上自动降级为进程内内存缓存；限速同步改为进程内实现，不会返回 503 |
+> | **auto（默认）** | `cache.adapter: auto` | 开发、单机调试 | 先探测 Redis；仅开发模式连不上时降级为进程内内存缓存。生产模式/集群不降级，Redis 不可用直接拒绝启动 |
 > | **Redis（生产首选）** | `cache.adapter: redis` | 生产环境、多实例 | 连不上直接拒绝启动。登录会话撤销、限速令牌桶需要它跨实例共享 |
-> | SQL 缓存 | `cache.adapter: sql` | 无 Redis 的过渡方案 | 复用业务库（MySQL/PostgreSQL）。**启动时自动创建 `hg_sys_cache` 表**，无需手工执行 SQL；权限受限时可执行 `config/storage/data/upgrade/sql_cache_mysql.sql` |
-> | 文件缓存 | `cache.adapter: file` | 本机单进程调试 | 并发写无原子性，**不要用于生产或多实例** |
+> | SQL 缓存 | `cache.adapter: sql` | 无 Redis 的单机过渡方案 | 复用业务库（MySQL/PostgreSQL），启动时自动创建 `hg_sys_cache`；性能远低于 Redis，不能提供集群限速、Pub/Sub 或分布式锁 |
+> | 文件缓存 | `cache.adapter: file` | 本机单进程调试 | 单进程内临时文件原子替换，但不提供跨进程锁，**不要用于生产或多实例** |
 > | 内存缓存 | `cache.adapter: memory` | 单元测试 | 进程重启即丢失，多实例互不可见 |
 >
-> **上线迁移只改一行配置**：开发用默认 `auto`，上线把 `cache.adapter` 换成 `redis` 即可，代码和表结构都不需要调整。开启集群部署（`system.isCluster: true`）时配置 `file` 或 `memory`，服务会**直接拒绝启动**。老配置中的 `adapter: "pgsql"` 仍然兼容，等价于 `sql`。
+> **上线切换缓存驱动**：开发用默认 `auto`，上线显式配置 `cache.adapter: redis`，代码和表结构都不需要调整；Redis 是生产推荐驱动。开启集群部署（`system.isCluster: true`）时配置 `sql`、`file` 或 `memory`，服务会**直接拒绝启动**；只有 Redis 能提供跨实例限速、Pub/Sub 和分布式锁。老配置中的 `adapter: "pgsql"` 仍然兼容，等价于 `sql`。
 >
-> **切换前的数据迁移**（可选）：登录会话、上传进度等数据存在旧驱动里，切换驱动后旧数据不会自动跟着走。需要保留在线用户时，停服后执行一次迁移：
+> **切换前的数据迁移**（可选）：这是离线工具，不是在线热迁移。如果旧驱动是 file/sql/redis，并且需要保留在线用户与分片进度，请**先停服并备份源数据**，在维护窗口执行：
 >
 > ```shell
 > cd server
-> # 先预览会迁移哪些键，不写入
+> # dry-run 全程只读：不写目标、不建表、不建目录、不删除任何数据
 > go run main.go tools -m=cache -a1=file -a2=redis -a3=dry
-> # 确认后正式迁移
+> # 正式复制：默认不覆盖、不删源；遇到目标同名键冲突直接失败并禁止切换
 > go run main.go tools -m=cache -a1=file -a2=redis
+> # 显式覆盖目标冲突；全部键写后校验成功才删除源
+> go run main.go tools -m=cache -a1=file -a2=redis -a3=overwrite -a4=delete-source
 > # 再修改 config.yaml 的 cache.adapter 并重启
 > ```
 >
-> 迁移只搬运有价值的数据（登录令牌、会话、登录世代、分片上传进度），验证码、登录失败计数这类短命数据会被跳过。不迁移也可以，代价只是所有用户需要重新登录、未完成的分片上传需要重传。
+> 迁移按绝对到期时间保留 TTL；撤销墓碑（`token_revoked`，TTL 为 0 或超长寿命时永久保留）、用户/全局世代、登录令牌/会话、分片上传进度会成组迁移，避免被踢账号复活。写后逐键校验值与到期时间，失败会回滚已写入的目标键且不删除源。`delete-source` 跨存储不具备真正事务一致性，工具会尽力恢复中断清理的源键，但仍必须先备份。Redis 使用 `SCAN`，不会用 `KEYS *` 阻塞实例。验证码、登录失败计数等短命数据会跳过。
+>
+> `memory` 属于运行中进程私有数据，离线命令不能迁移；从 auto 的内存降级切到 Redis 时让用户重新登录、分片重传即可。旧版 file 文件内容没有记录原始 key（文件名又是 SHA-256），无法逆向恢复；工具会**明确拒绝**迁移损坏或无法反推 key 的旧格式数据，不存在“允许部分丢失”的危险选项，请先备份并修复源数据。
+>
+> 不迁移也可以，代价只是所有用户重新登录、未完成分片重新上传。
 >
 > 无论选哪种驱动，改密、管理员重置密码、禁用账号、踢出设备都会立即让对应令牌失效，不依赖自然过期（内存/文件驱动下仅对当前实例生效）。
 

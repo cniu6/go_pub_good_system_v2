@@ -7,9 +7,11 @@ package consts
 
 // cache
 const (
-	CacheToken           = "token"            // 登录token
-	CacheTokenBind       = "token_bind"       // 登录用户身份绑定
-	CacheTokenSession    = "token_session"    // 多端登录会话列表
-	CacheTokenEpoch      = "token_epoch"      // 登录世代，改密/禁用时递增，使该用户全部旧令牌立即失效
-	CacheMultipartUpload = "multipart_upload" // 分片上传
+	CacheToken            = "token"              // 登录token
+	CacheTokenBind        = "token_bind"         // 登录用户身份绑定（兼容旧版）
+	CacheTokenSession     = "token_session"      // 多端登录单设备会话
+	CacheTokenEpoch       = "token_epoch"        // 用户登录世代，改密/禁用时变化
+	CacheTokenGlobalEpoch = "token_global_epoch" // 全局登录世代，切换模式/单端新登录时变化
+	CacheTokenRevoked     = "token_revoked"      // 单会话撤销墓碑，防止并发续期复活
+	CacheMultipartUpload  = "multipart_upload"   // 分片上传
 )

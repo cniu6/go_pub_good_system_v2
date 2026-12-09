@@ -1454,7 +1454,7 @@ CREATE TABLE IF NOT EXISTS `hg_sys_cache` (
   `cache_value` longtext NOT NULL COMMENT '缓存值(JSON)',
   `expire_at` bigint(20) NOT NULL DEFAULT '0' COMMENT '过期时间，Unix秒，0表示不过期',
   PRIMARY KEY (`cache_key`)
-) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COMMENT='系统缓存(SQL适配器)';
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_bin COMMENT='系统缓存(SQL适配器)';
 
 -- --------------------------------------------------------
 

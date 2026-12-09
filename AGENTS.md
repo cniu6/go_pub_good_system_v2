@@ -657,7 +657,7 @@ return gerror.Newf("订单 %d 状态不合法，当前状态：%d", in.Id, order
 
 ### 统一使用 `cache.Instance()`
 
-**禁止直接调用 `g.Redis().Do()`**，项目统一通过 `cache.Instance()` 操作缓存，底层适配器（Memory / Redis / File）由配置决定，业务层无需关心。
+业务代码**禁止直接调用 `g.Redis().Do()`**，项目统一通过 `cache.Instance()` 操作缓存，底层适配器（Memory / Redis / SQL / File）由配置决定，业务层无需关心。缓存基础设施本身可在初始化阶段使用 Redis PING/SCAN，以及限速 Lua、Pub/Sub 等底层 Redis 能力；这些调用必须集中在 `internal/library/cache` 或 `internal/library/hgrds`，不得扩散到业务 logic/controller。
 
 ```go
 import (
@@ -678,8 +678,8 @@ if err != nil || val.IsNil() {
 // 删除缓存
 _, err = cache.Instance().Remove(ctx, "user:info:1")
 
-// GetOrSet：缓存不存在时自动执行函数并写入（推荐用于只读类缓存）
-val, err := cache.Instance().GetOrSet(ctx, "user:info:1", func(ctx context.Context) (interface{}, error) {
+// GetOrSetFunc：缓存不存在时自动执行函数并写入（推荐用于只读类缓存）
+val, err := cache.Instance().GetOrSetFunc(ctx, "user:info:1", func(ctx context.Context) (interface{}, error) {
     return dao.AdminMember.Ctx(ctx).Where(...).One()
 }, 30*time.Minute)
 ```
@@ -950,7 +950,7 @@ queue.SendDelayMsg(consts.QueueMyTopic, data, 10) // redis: 延迟秒数；rocke
 - 禁止在 `internal/service/sys.go` 之外新建主模块 service 文件（同文件追加）
 - 禁止插件 import 另一个插件的包（插件间完全隔离，通过主模块 service 通信）
 - 禁止在插件路由文件里硬编码路由前缀（用 `addons.RouterPrefix()` 生成）
-- 禁止在 `internal/library/` 下修改基础库（如需扩展，提 issue 或在 utility/ 添加）
+- 业务功能禁止随意修改 `internal/library/` 基础库；缓存驱动、缓存迁移和限速等既有基础设施的实现只能在其所属 `internal/library/cache`、`internal/library/hgrds` 边界内修改，并须补充对应测试和文档，不得借此新增平行业务抽象
 
 **前端：**
 - 禁止直接使用 axios，必须用 `http.request`
