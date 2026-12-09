@@ -39,7 +39,7 @@ func (proxyTestMiddleware) AdminRateLimitIP(r *ghttp.Request) { r.Middleware.Nex
 
 func (m proxyTestMiddleware) WebSocketAuth(r *ghttp.Request) {
 	// 只替换测试会话的数据库身份加载，令牌真实性仍由 PeekLoginUser 校验；没有会话仍走原鉴权。
-	if r.GetQuery("authorization").String() != proxyTestAuthorization || proxyTestAuthorization == "" {
+	if token.GetAuthorization(r) != proxyTestAuthorization || proxyTestAuthorization == "" {
 		m.IMiddleware.WebSocketAuth(r)
 		return
 	}
@@ -184,7 +184,7 @@ jaeger:
 		_ = denied.Body.Close()
 	}
 
-	endpoint.RawQuery = url.Values{"authorization": {proxyTestAuthorization}}.Encode()
+	dialer.Subprotocols = []string{token.WebSocketProtocol, token.WebSocketAuthPrefix + proxyTestAuthorization}
 	conn, upgrade, err := dialer.Dial(endpoint.String(), nil)
 	if err != nil {
 		if upgrade != nil {
@@ -196,6 +196,9 @@ jaeger:
 	defer conn.Close()
 	if upgrade.StatusCode != http.StatusSwitchingProtocols {
 		t.Fatalf("WebSocket upgrade: status=%d", upgrade.StatusCode)
+	}
+	if conn.Subprotocol() != token.WebSocketProtocol {
+		t.Fatalf("unexpected or credential-bearing selected subprotocol: %q", conn.Subprotocol())
 	}
 	deadline := time.Now().Add(5 * time.Second)
 	_ = conn.SetWriteDeadline(deadline)

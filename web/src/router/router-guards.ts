@@ -6,7 +6,7 @@ import { ACCESS_TOKEN } from '@/store/mutation-types';
 import { storage } from '@/utils/Storage';
 import { PageEnum } from '@/enums/pageEnum';
 import { ErrorPageRoute } from '@/router/base';
-import { jump } from '@/utils/http/axios';
+import { http } from '@/utils/http/axios';
 import { getNowUrl } from '@/utils/urlUtils';
 
 const LOGIN_PATH = PageEnum.BASE_LOGIN;
@@ -74,7 +74,12 @@ export function createRouterGuards(router: Router) {
       }
 
       const URI = getNowUrl() + '#' + path;
-      jump('/wechat/authorize', { type: 'openId', syncRedirect: URI });
+      const authorization = await http.request<{ url: string }>({
+        url: '/wechat/authorize',
+        method: 'get',
+        params: { type: 'openId', syncRedirect: URI },
+      });
+      window.location.assign(authorization.url);
       return;
     }
 

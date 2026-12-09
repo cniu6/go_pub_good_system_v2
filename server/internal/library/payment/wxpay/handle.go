@@ -16,8 +16,10 @@ import (
 	"github.com/gogf/gf/v2/net/ghttp"
 	"github.com/gogf/gf/v2/os/gtime"
 	"hotgo/internal/consts"
+	"hotgo/internal/library/payment/notify"
 	weOpen "hotgo/internal/library/wechat"
 	"hotgo/internal/model"
+	"hotgo/internal/model/entity"
 	"hotgo/internal/model/input/payin"
 	"time"
 )
@@ -105,13 +107,44 @@ func (h *wxPay) Notify(ctx context.Context, in payin.NotifyInp) (res *payin.Noti
 		err = gerror.New("订单中没有找到商户单号！")
 		return
 	}
-
+	if notify.Appid == "" || notify.Mchid == "" {
+		err = gerror.New("订单中没有找到应用ID或商户号！")
+		return
+	}
+	if notify.Appid != h.config.WxPayAppId || notify.Mchid != h.config.WxPayMchId {
+		err = gerror.New("微信应用ID或商户号与当前配置不一致！")
+		return
+	}
+	if notify.Amount == nil {
+		err = gerror.New("订单中没有找到支付金额！")
+		return
+	}
 	res = new(payin.NotifyModel)
 	res.TransactionId = notify.TransactionId
 	res.OutTradeNo = notify.OutTradeNo
 	res.PayAt = gtime.New(notify.SuccessTime)
+	res.AppId = notify.Appid
+	res.MchId = notify.Mchid
+	res.TotalAmount = float64(notify.Amount.Total) / 100
+	// amount.total 是订单总金额，amount.payer_total 是买家实际支付金额；
+	// 使用优惠券时二者不同，金额校验分别使用这两个字段。
 	res.ActualAmount = float64(notify.Amount.PayerTotal) / 100 // 转为元，和系统内保持一至
 	return
+}
+
+// NotifyBindings 校验三方通知验签后的绑定信息与支付记录是否一致
+func (h *wxPay) NotifyBindings(data *payin.NotifyModel, pay *entity.PayLog) error {
+	if data == nil || pay == nil {
+		return gerror.New("支付通知参数不完整")
+	}
+	if data.AppId == "" || data.MchId == "" ||
+		data.AppId != h.config.WxPayAppId || data.MchId != h.config.WxPayMchId {
+		return gerror.New("支付通知应用ID或商户号与当前配置不一致，拒绝处理")
+	}
+	if pay.PayType != consts.PayTypeWxPay || pay.MchId != h.config.WxPayMchId {
+		return gerror.New("支付记录与当前微信支付配置不一致，拒绝处理")
+	}
+	return notify.CheckAmount(data.TotalAmount, data.ActualAmount, pay.PayAmount)
 }
 
 // CreateOrder 创建订单

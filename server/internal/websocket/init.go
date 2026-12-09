@@ -12,6 +12,7 @@ import (
 	"github.com/gogf/gf/v2/os/grpool"
 	"github.com/gogf/gf/v2/os/gtime"
 	"github.com/gorilla/websocket"
+	"hotgo/internal/library/token"
 	"net/http"
 )
 
@@ -42,6 +43,7 @@ func WsPage(r *ghttp.Request) {
 	upGrader := websocket.Upgrader{
 		ReadBufferSize:  1024,
 		WriteBufferSize: 1024,
+		Subprotocols:    []string{token.WebSocketProtocol},
 		CheckOrigin: func(r *http.Request) bool {
 			return true
 		},

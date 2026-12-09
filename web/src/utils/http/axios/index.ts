@@ -16,6 +16,7 @@ import router from '@/router';
 import { storage } from '@/utils/Storage';
 import { encodeParams } from '@/utils/urlUtils';
 import { delNullProperty } from '@/utils/array';
+import { downloadByBlob, getDownloadFileName } from '@/utils/downloadFile';
 import { useI18nStore } from '@/store/modules/i18n';
 
 const globSetting = useGlobSetting();
@@ -281,21 +282,32 @@ function createAxios(opt?: Partial<CreateAxiosOptions>) {
 
 export const http = createAxios();
 
-// 导出
-export const jumpExport = function (url, params) {
-  jump(url, params);
+// 导出使用统一 HTTP 客户端携带请求头，不把登录令牌写入下载 URL。
+export const jumpExport = async function (url: string, params = {}) {
+  try {
+    const response = await http.request<AxiosResponse<Blob>>(
+      { url, method: 'GET', params: delNullProperty(params), responseType: 'blob' },
+      { isReturnNativeResponse: true }
+    );
+    if (response.data.type.toLowerCase().includes('json')) {
+      const data = JSON.parse(await response.data.text());
+      transform.transformRequestData?.(
+        { ...response, data },
+        { isTransformResponse: true, isShowMessage: false }
+      );
+      return;
+    }
+    const disposition = String(response.headers['content-disposition'] || '');
+    downloadByBlob(response.data, getDownloadFileName(disposition));
+  } catch (error) {
+    const message = error instanceof Error ? error.message : '导出失败，请稍后重试';
+    window['$message']?.error(message);
+  }
 };
 
-// 跳转
-export const jump = function (url, params) {
-  window.location.href =
-    urlPrefix +
-    url +
-    '?' +
-    encodeParams({
-      ...delNullProperty(params),
-      ...{ authorization: useUserStoreWidthOut().token },
-    });
+// 普通页面跳转不携带凭据；需要鉴权的跳转先经 http.request 获取目标地址。
+export const jump = function (url, params = {}) {
+  window.location.href = urlPrefix + url + '?' + encodeParams(delNullProperty(params));
 };
 
 // 项目，多个不同 api 地址，直接在这里导出多个

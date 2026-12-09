@@ -271,16 +271,17 @@ func (s *sSysLog) SimplifyHeaderParams(data *gjson.Json) *gjson.Json {
 	if len(data.Get("Accept").String()) > 128 {
 		data.MustRemove("Accept")
 	}
-	data.MustRemove("Authorization")
-	data.MustRemove("authorization")
-	data.MustRemove("Cookie")
-	data.MustRemove("cookie")
+	for key := range data.Map() {
+		if isSensitiveKey(key) {
+			data.MustRemove(key)
+		}
+	}
 	return data
 }
 
 // sensitiveKeyParts 命中以下片段的字段一律在日志中脱敏
 var sensitiveKeyParts = []string{
-	"password", "passwd", "secret", "token", "authorization", "cookie", "privatekey", "accesskey", "apikey", "sign",
+	"password", "passwd", "secret", "token", "authorization", "cookie", "privatekey", "accesskey", "apikey", "sign", "sec-websocket-protocol",
 }
 
 // redactSensitiveJson 递归脱敏 json 中的敏感字段

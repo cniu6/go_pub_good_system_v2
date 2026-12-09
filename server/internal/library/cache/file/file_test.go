@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 
@@ -203,6 +204,61 @@ func TestTypeRoundTripAndSnapshot(t *testing.T) {
 	}
 	if stored.Key != "legacy:key" {
 		t.Fatal("snapshot upgraded a legacy key")
+	}
+}
+
+func TestSnapshotKeepsEmptyKeyLegacyEntriesDistinct(t *testing.T) {
+	c, dir := newTestAdapter(t)
+	ctx := context.Background()
+	if err := os.MkdirAll(dir, dirPerm); err != nil {
+		t.Fatal(err)
+	}
+	// 旧格式没有 key 字段：快照必须逐文件保留记录并标记为 legacy，
+	// 不能把多条记录折叠到空 key 并互相误判为重复损坏。
+	for _, entry := range []struct {
+		key   string
+		value string
+	}{
+		{key: "legacy:a", value: "value-a"},
+		{key: "legacy:b", value: "value-b"},
+	} {
+		raw := []byte(`{"duration":0,"data":"` + entry.value + `"}`)
+		if err := os.WriteFile(c.createName(entry.key), raw, filePerm); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	all, report, err := c.Snapshot(ctx, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if report.Valid != 2 || report.Legacy != 2 || report.Corrupted != 0 {
+		t.Fatalf("unexpected report: %+v", report)
+	}
+	if len(all) != 2 {
+		t.Fatalf("expected 2 distinct entries, got %d: %+v", len(all), all)
+	}
+	byValue := make(map[string]string, len(all))
+	for _, entry := range all {
+		if entry.Key == "" {
+			t.Fatal("legacy snapshot entry lost its filename-derived key")
+		}
+		byValue[entry.Value.(string)] = entry.Key
+	}
+	if byValue["value-a"] == "" || byValue["value-b"] == "" || byValue["value-a"] == byValue["value-b"] {
+		t.Fatalf("legacy entries collapsed: %+v", byValue)
+	}
+	if strings.HasPrefix(byValue["value-a"], "legacy:") {
+		t.Fatalf("hashed filename must not be presented as original key: %+v", byValue)
+	}
+
+	// 按前缀过滤时旧格式无法仅凭哈希文件名匹配原始 key，因此不应误判为命中。
+	entries, _, err := c.Snapshot(ctx, []string{"legacy:"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(entries) != 0 {
+		t.Fatalf("legacy entries must not be presented as migrated keys: %+v", entries)
 	}
 }
 

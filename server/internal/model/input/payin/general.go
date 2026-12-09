@@ -40,6 +40,10 @@ type NotifyModel struct {
 	TransactionId string      `json:"transactionId" description:"交易号"`
 	PayAt         *gtime.Time `json:"payAt"         description:"支付时间"`
 	ActualAmount  float64     `json:"actualAmount"  description:"实付金额"`
+	// 以下字段均来自验签/解密后的三方通知，仅用于回调绑定与金额校验
+	AppId       string  `json:"appId"       description:"三方应用ID"`
+	MchId       string  `json:"mchId"       description:"三方商户号"`
+	TotalAmount float64 `json:"totalAmount" description:"三方订单总金额"`
 }
 
 // NotifyCallFuncInp 异步通知回调，用于异步通知验签通过后回调到具体的业务中

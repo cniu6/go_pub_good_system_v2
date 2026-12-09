@@ -66,16 +66,15 @@ func (s *sCommonWechat) Authorize(ctx context.Context, in *commonin.WechatAuthor
 	}
 
 	var (
-		request     = g.RequestFromCtx(ctx)
 		prefix      = g.Cfg().MustGet(ctx, "router.admin.prefix", "/admin").String()
 		path        = gmeta.Get(common.WechatAuthorizeCallReq{}, "path").String()
 		redirectUri = basic.Domain + prefix + path
 		memberId    = contexts.GetUserId(ctx)
-		state       = s.GetCacheKey(in.Type, token.GetAuthKey(token.GetAuthorization(request)))
+		state       = s.GetCacheKey(in.Type, token.GetAuthKey(in.Authorization))
 		scope       string
 	)
 
-	if memberId <= 0 {
+	if memberId <= 0 || in.Authorization == "" {
 		err = gerror.New("获取用户信息失败！")
 		return
 	}
@@ -109,7 +108,7 @@ func (s *sCommonWechat) Authorize(ctx context.Context, in *commonin.WechatAuthor
 		Tick:         gtime.Now(),
 	}
 	s.mu.Unlock()
-	response.Redirect(g.RequestFromCtx(ctx), url)
+	res = &commonin.WechatAuthorizeModel{Url: url}
 	return
 }
 

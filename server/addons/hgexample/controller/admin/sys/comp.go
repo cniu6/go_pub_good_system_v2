@@ -7,8 +7,11 @@ package sys
 
 import (
 	"context"
-	"github.com/xuri/excelize/v2"
+
+	"github.com/gogf/gf/v2/errors/gerror"
 	"hotgo/addons/hgexample/api/admin/comp"
+	"hotgo/addons/hgexample/service"
+	"hotgo/utility/excel"
 )
 
 var (
@@ -19,28 +22,32 @@ type cComp struct{}
 
 // ImportExcel 导入Excel
 func (c *cComp) ImportExcel(ctx context.Context, req *comp.ImportExcelReq) (res *comp.ImportExcelRes, err error) {
+	if req.File == nil || req.File.FileHeader == nil {
+		err = gerror.New("上传文件不能为空")
+		return
+	}
+	if req.File.Size > excel.DefaultImportLimits().MaxCompressedBytes {
+		err = gerror.Newf("上传文件超过限制，最多允许%d字节", excel.DefaultImportLimits().MaxCompressedBytes)
+		return
+	}
+
 	file, err := req.File.Open()
 	if err != nil {
 		return
 	}
 	defer file.Close()
 
-	excel, err := excelize.OpenReader(file)
+	data, err := service.SysComp().ImportExcel(ctx, file)
 	if err != nil {
 		return
 	}
-	defer excel.Close()
 
 	res = new(comp.ImportExcelRes)
-	sheetList := excel.GetSheetList()
-	for _, sheet := range sheetList {
-		item := new(comp.ImportExcelSheet)
-		item.Sheet = sheet
-		item.Rows, err = excel.GetRows(sheet)
-		if err != nil {
-			return nil, err
-		}
-		res.Sheets = append(res.Sheets, item)
+	for _, sheet := range data.Sheets {
+		res.Sheets = append(res.Sheets, &comp.ImportExcelSheet{
+			Sheet: sheet.Sheet,
+			Rows:  sheet.Rows,
+		})
 	}
 	return
 }

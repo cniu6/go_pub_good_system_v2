@@ -7,7 +7,9 @@ package common
 
 import (
 	"context"
+	"github.com/gogf/gf/v2/frame/g"
 	"hotgo/api/admin/common"
+	"hotgo/internal/library/token"
 	"hotgo/internal/service"
 )
 
@@ -18,7 +20,12 @@ var (
 type cWechat struct{}
 
 func (c *cWechat) Authorize(ctx context.Context, req *common.WechatAuthorizeReq) (res *common.WechatAuthorizeRes, err error) {
-	_, err = service.CommonWechat().Authorize(ctx, &req.WechatAuthorizeInp)
+	req.Authorization = token.GetAuthorization(g.RequestFromCtx(ctx))
+	data, err := service.CommonWechat().Authorize(ctx, &req.WechatAuthorizeInp)
+	if err != nil {
+		return nil, err
+	}
+	res = &common.WechatAuthorizeRes{WechatAuthorizeModel: data}
 	return
 }
 

@@ -158,6 +158,10 @@ type GenCodesColumnSelectInp struct {
 	Table string `json:"table" dc:"表名称"`
 }
 
+func (in *GenCodesColumnSelectInp) Filter(ctx context.Context) (err error) {
+	return validateGenCodesTable(in.Table)
+}
+
 type GenCodesColumnSelectModel struct {
 	Value string `json:"value"`
 	Label string `json:"label"`
@@ -170,6 +174,17 @@ type GenCodesColumnListInp struct {
 	Table  string `json:"table" dc:"表名称"`
 	IsLink int64  `json:"isLink" dc:"是否是关联表"`
 	Alias  string `json:"alias" dc:"关联表别名"`
+}
+
+func (in *GenCodesColumnListInp) Filter(ctx context.Context) (err error) {
+	return validateGenCodesTable(in.Table)
+}
+
+func validateGenCodesTable(table string) error {
+	if !gregex.IsMatchString(`^[a-zA-Z0-9_]+$`, table) {
+		return gerror.Newf("非法的表名:%v", table)
+	}
+	return nil
 }
 
 type GenCodesColumnListModel struct {

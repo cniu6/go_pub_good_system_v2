@@ -149,7 +149,9 @@ func (manager *ClientManager) DelUsers(client *Client) (result bool) {
 	if !ok {
 		return false
 	}
-	remaining := clients[:0]
+	// GetUserClient 会直接返回 map 中的 slice；原地压缩会覆盖调用方正在读取的元素，
+	// 因此删除时始终新建 slice。
+	remaining := make([]*Client, 0, len(clients))
 	for _, value := range clients {
 		if value == client || (value != nil && client.ID != "" && value.ID == client.ID) {
 			result = true
@@ -181,6 +183,9 @@ func (manager *ClientManager) EventRegister(client *Client) {
 		g.Log().Warningf(mctx, "EventRegister client == nil.")
 		return
 	}
+	if client.isClosed() {
+		return
+	}
 	manager.AddClients(client)
 
 	var userId int64
@@ -192,6 +197,9 @@ func (manager *ClientManager) EventRegister(client *Client) {
 		UserId: userId,
 		Client: client,
 	})
+	if client.isClosed() {
+		manager.EventUnregister(client)
+	}
 	// 发送当前客户端标识
 	// SendSuccess(client, "connected", g.Map{"id": client.ID, "userInfo": client.User})
 }

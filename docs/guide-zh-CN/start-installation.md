@@ -7,11 +7,11 @@
 
 ### 环境要求
 
-- node版本 >= v20.0.0
-- golang版本 >= v1.23
-- goframe版本 >=v2.9.4
+- Node.js 20.19+（20.x）或 22.12+，推荐当前受支持的 LTS；Node 16/18 与当前构建插件不兼容
+- Go >= 1.24.4，以服务端 go.mod 为最低版本约束，生产应使用受支持的最新补丁版本
+- GoFrame v2.10.3（由 go.mod 锁定）
 - mysql版本 >=5.7 或 postgresql版本 >=14
-- redis版本 >=6.0（**生产必需**；仅开发环境不装也能跑，默认 `cache.adapter: auto` 只在开发模式降级为进程内缓存，生产模式/集群不会降级）
+- Redis >= 6.0（**生产首选、集群必需**；单机 SQL 可作临时过渡。默认 `cache.adapter: auto` 只在开发模式允许 Redis 不可用时降级为进程内缓存，生产模式/集群不会降级）
 
 > 必须先看[环境搭建文档](start-environment.md)，如果安装遇到问题务必先查看[常见问题文档](start-issue.md)
 
@@ -83,6 +83,42 @@
 > 不迁移也可以，代价只是所有用户重新登录、未完成分片重新上传。
 >
 > 无论选哪种驱动，改密、管理员重置密码、禁用账号、踢出设备都会立即让对应令牌失效，不依赖自然过期（内存/文件驱动下仅对当前实例生效）。
+
+### 鉴权传输与配套升级
+
+- HTTP 登录令牌只允许放在 `Authorization` 请求头，不再支持 URL 查询参数或表单字段。升级时同时发布前后端；旧版客户端下载链接需要改为请求头鉴权。
+- 浏览器 WebSocket 使用 `Sec-WebSocket-Protocol` 请求头携带凭据；服务端仅回显 `hotgo` 子协议。反向代理需透传该头，不得把它或 `Authorization`、`Cookie` 写入日志；生产必须使用 HTTPS/WSS。
+- 导出文件通过统一 HTTP 客户端取得 Blob，不会离开当前页面。跨域部署应允许 `Authorization`，并暴露 `Content-Disposition` 响应头以保留文件名。
+- `/wechat/authorize` 改为鉴权后返回 JSON 授权地址，前端收到后跳转；不再通过携带 JWT 的 URL 直接导航。
+- 登录模式变更涉及数据库与缓存两个存储，不能保证跨存储事务回滚。缓存撤销完成而数据库提交失败时，用户可能需要重新登录；系统不会恢复旧世代以免复活已撤销令牌。
+
+### 不依赖真实服务的回归验证
+
+```shell
+cd server
+go build ./...
+go vet ./...
+go test ./...
+
+cd ../web
+npm run test:unit
+npm run build
+```
+
+默认只运行离线单元测试和本机临时 HTTP/WebSocket 测试，不调用支付、短信或线上业务接口。集成测试必须指向专门的可丢弃测试实例，禁止使用生产配置：
+
+| 开关 | 用途 |
+|------|------|
+| `HOTGO_DB_INTEGRATION=1` | ORM 排序与租户数据库测试 |
+| `HOTGO_CASBIN_INTEGRATION=1` | Casbin 策略数据库测试，可能写入策略 |
+| `HOTGO_REDIS_INTEGRATION=1` | Redis 分布式锁测试 |
+| `HOTGO_LOCATION_INTEGRATION=1` | 需要网络与地理配置的 IP 查询测试 |
+| `HOTGO_TCP_INTEGRATION=1` | 固定端口 TCP 示例测试 |
+| `HOTGO_SQLCACHE_DIALECT` + `HOTGO_SQLCACHE_DSN` | 指定 MySQL/PostgreSQL 的 SQL 缓存集成测试 |
+
+未开启的集成用例会明确显示 SKIP。普通 `go test` 不包含竞态检测；`go test -race` 还需要可用的 C 编译器和 CGO。构建/单测通过不代表已完成真实数据库、支付联调或高并发容量验证。
+
+### 安装步骤
 
 一、克隆项目
 
@@ -156,7 +192,7 @@ gfcli:
 2、web前端：
 ```shell
     cd web
-    # 首先确定你以安装node16.0以上版本并安装了包[npm、pnpm]，否则可能会出现一些未知报错
+    # 使用 Node.js 20.19+（20.x）或 22.12+，并安装 npm/pnpm；不要使用 Node 16/18
     
     # 安装依赖
     pnpm install 

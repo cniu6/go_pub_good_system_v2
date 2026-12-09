@@ -21,6 +21,7 @@ import (
 	"github.com/gogf/gf/v2/os/gtime"
 	"github.com/gogf/gf/v2/util/gconv"
 	"github.com/golang-jwt/jwt/v5"
+	"github.com/gorilla/websocket"
 	"hotgo/internal/consts"
 	"hotgo/internal/library/cache"
 	"hotgo/internal/model"
@@ -163,13 +164,17 @@ func Login(ctx context.Context, user *model.Identity, meta ...*LoginMeta) (strin
 	)
 	duration := time.Second * gconv.Duration(cfg.Expires)
 
-	// 单端登录每次都切换用户世代，跨实例旧令牌也会立即失效；多端登录沿用当前世代。
+	lock := lockRefresh(user.App, user.Id)
+	lock.Lock()
+	defer lock.Unlock()
+
+	// 单端登录先准备新世代，待令牌与设备索引均写入后再发布。
+	// 准备阶段失败不影响已有会话，也绝不通过恢复旧世代来回滚撤销。
 	var epoch string
 	if cfg.MultiLogin {
 		epoch, err = currentEpoch(ctx, user.App, user.Id)
 	} else {
 		epoch = rand.Text()
-		err = cache.Instance().Set(ctx, GetEpochKey(user.App, user.Id), epoch, 0)
 	}
 	if err != nil {
 		return "", 0, err
@@ -198,14 +203,22 @@ func Login(ctx context.Context, user *model.Identity, meta ...*LoginMeta) (strin
 	}
 
 	if err = cache.Instance().Set(ctx, tokenKey, token, duration); err != nil {
+		_, _ = cache.Instance().Remove(ctx, tokenKey)
 		return "", 0, err
 	}
 
 	// 单端和多端都记录当前设备。单端旧会话由世代失效，不能全量删除索引，
 	// 否则并发新登录可能被另一个实例的清理操作误删。
+	sessionKey := GetSessionKey(user.App, user.Id, token.SessionId)
 	if err = addSession(ctx, user.App, user.Id, token, authKey, duration); err != nil {
-		_, _ = cache.Instance().Remove(ctx, tokenKey)
+		_, _ = cache.Instance().Remove(ctx, tokenKey, sessionKey)
 		return "", 0, gerror.Wrap(err, "记录登录会话失败")
+	}
+	if !cfg.MultiLogin {
+		if err = cache.Instance().Set(ctx, GetEpochKey(user.App, user.Id), epoch, 0); err != nil {
+			_, _ = cache.Instance().Remove(ctx, tokenKey, sessionKey)
+			return "", 0, gerror.Wrap(err, "启用登录会话失败")
+		}
 	}
 	return header, cfg.Expires, nil
 }
@@ -569,19 +582,33 @@ func parseToken(ctx context.Context, header string) (*Claims, error) {
 	return claims, nil
 }
 
-// GetAuthorization 获取authorization
+const (
+	WebSocketProtocol   = "hotgo"
+	WebSocketAuthPrefix = "hotgo-auth."
+)
+
+// GetAuthorization 只从请求头读取凭据，不接受 URL 或表单中的登录令牌。
+// 浏览器 WebSocket 无法自定义 Authorization，改用不回显的子协议凭据。
 func GetAuthorization(r *ghttp.Request) string {
-	if r == nil {
+	if r == nil || r.Request == nil {
 		return ""
 	}
-	// 默认从请求头获取
-	var authorization = r.Header.Get("Authorization")
-
-	// 如果请求头不存在则从get参数获取
-	if authorization == "" {
-		return r.Get("authorization").String()
+	if authorization := r.Header.Get("Authorization"); authorization != "" {
+		return strings.TrimPrefix(authorization, "Bearer ")
 	}
-	return strings.TrimPrefix(authorization, "Bearer ")
+	if !websocket.IsWebSocketUpgrade(r.Request) {
+		return ""
+	}
+	var authorization string
+	for _, protocol := range websocket.Subprotocols(r.Request) {
+		if strings.HasPrefix(protocol, WebSocketAuthPrefix) {
+			if authorization != "" {
+				return ""
+			}
+			authorization = strings.TrimPrefix(protocol, WebSocketAuthPrefix)
+		}
+	}
+	return authorization
 }
 
 // GetAuthKey 认证key
@@ -767,7 +794,6 @@ func ListSessions(ctx context.Context, app string, userId int64, currentToken st
 	list := make([]*SessionInfo, 0, len(records))
 	for _, r := range records {
 		if r.ExpireAt <= now {
-			_, _ = cache.Instance().Remove(ctx, GetSessionKey(app, userId, r.SessionId))
 			continue
 		}
 		revoked, revokeErr := isRevoked(ctx, app, r.AuthKey)
@@ -782,18 +808,14 @@ func ListSessions(ctx context.Context, app string, userId int64, currentToken st
 			return nil, getErr
 		}
 		if rawToken == nil || rawToken.IsNil() || rawToken.IsEmpty() {
-			_, _ = cache.Instance().Remove(ctx, GetSessionKey(app, userId, r.SessionId))
 			continue
 		}
 		stored := new(Token)
 		if scanErr := rawToken.Scan(stored); scanErr != nil ||
 			(stored.SessionId != "" && stored.SessionId != r.SessionId) || stored.ExpireAt <= now ||
 			stored.GlobalEpoch != globalEpoch || stored.Epoch != userEpoch {
-			// 模式切换、改密、禁用或会话记录不一致后的旧会话不再显示为在线，同时清理物理残留。
-			_, _ = cache.Instance().Remove(ctx,
-				GetTokenKey(app, r.AuthKey),
-				GetSessionKey(app, userId, r.SessionId),
-			)
+			// 列表只过滤失效会话，不凭过时快照删除并发登录/续期刚写入的数据。
+			// 旧记录由缓存 TTL 和明确的撤销操作清理。
 			continue
 		}
 		list = append(list, &SessionInfo{

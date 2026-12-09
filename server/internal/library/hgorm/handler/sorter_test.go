@@ -20,15 +20,16 @@ type SorterInput struct {
 	form.Sorters
 }
 
-func TestMain(m *testing.M) {
+func requireSorterIntegration(t *testing.T) {
+	t.Helper()
 	if os.Getenv("HOTGO_DB_INTEGRATION") != "1" {
-		return
+		t.Skip("set HOTGO_DB_INTEGRATION=1 to run database-backed sorter tests")
 	}
-	os.Exit(m.Run())
 }
 
 // TestSorterDefault 默认排序
 func TestSorterDefault(t *testing.T) {
+	requireSorterIntegration(t)
 	in := &SorterInput{} // 不存在排序条件，默认使用主表主键降序排序
 
 	_, err := dao.SysGenCurdDemo.Ctx(gctx.New()).Handler(handler.Sorter(in)).All()
@@ -40,6 +41,7 @@ func TestSorterDefault(t *testing.T) {
 
 // TestSorter 多字段排序
 func TestSorter(t *testing.T) {
+	requireSorterIntegration(t)
 	in := &SorterInput{
 		Sorters: form.Sorters{
 			Sorters: []*form.Sorter{
@@ -68,6 +70,7 @@ func TestSorter(t *testing.T) {
 
 // TestSorterJoinTable 关联表多字段排序
 func TestSorterJoinTable(t *testing.T) {
+	requireSorterIntegration(t)
 	in := &SorterInput{
 		Sorters: form.Sorters{
 			Sorters: []*form.Sorter{

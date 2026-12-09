@@ -13,6 +13,7 @@ import (
 	"hotgo/internal/library/payment/alipay"
 	"hotgo/internal/library/payment/qqpay"
 	"hotgo/internal/library/payment/wxpay"
+	"hotgo/internal/model/entity"
 	"hotgo/internal/model/input/payin"
 	"hotgo/utility/validate"
 
@@ -26,6 +27,8 @@ type PayClient interface {
 	CreateOrder(ctx context.Context, in payin.CreateOrderInp) (res *payin.CreateOrderModel, err error)
 	// Notify 异步通知
 	Notify(ctx context.Context, in payin.NotifyInp) (res *payin.NotifyModel, err error)
+	// NotifyBindings 校验三方通知、支付记录与当前配置是否指向同一笔支付
+	NotifyBindings(data *payin.NotifyModel, pay *entity.PayLog) error
 	// Refund 订单退款
 	Refund(ctx context.Context, in payin.RefundInp) (res *payin.RefundModel, err error)
 }

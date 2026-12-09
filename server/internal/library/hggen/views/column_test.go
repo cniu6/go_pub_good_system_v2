@@ -1,6 +1,15 @@
 package views
 
-import "testing"
+import (
+	"context"
+	"strings"
+	"testing"
+
+	"github.com/gogf/gf/v2/database/gdb"
+	"hotgo/internal/consts"
+	"hotgo/internal/library/hggen/internal/cmd/gendao"
+	"hotgo/internal/model/input/sysin"
+)
 
 func TestCleanPgDefault(t *testing.T) {
 	cases := []struct {
@@ -44,5 +53,48 @@ func TestCleanPgDefault(t *testing.T) {
 		if got != c.want || ok != c.wantOk {
 			t.Errorf("cleanPgDefault(%q) = (%q, %v), want (%q, %v)", c.expr, got, ok, c.want, c.wantOk)
 		}
+	}
+}
+
+func TestDoTableColumnsBindsMetadata(t *testing.T) {
+	cases := []struct {
+		name     string
+		dbType   string
+		dbName   string
+		wantArgs []any
+	}{
+		{name: "mysql", dbType: "mysql", dbName: "hotgo", wantArgs: []any{"hotgo", "sys_user"}},
+		{name: "pgsql", dbType: consts.DBPgsql, dbName: "hotgo", wantArgs: []any{"sys_user"}},
+	}
+
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			conf := &gdb.ConfigNode{Type: c.dbType, Name: c.dbName}
+			sql, args := tableColumnsSQL(conf, "sys_user")
+			if !strings.Contains(sql, "?") {
+				t.Fatalf("expected bound parameters in SQL: %q", sql)
+			}
+			if strings.Contains(sql, "sys_user") {
+				t.Fatalf("table name should be bound, not concatenated: %q", sql)
+			}
+			if strings.Contains(sql, c.dbName) {
+				t.Fatalf("schema name should be bound: %q", sql)
+			}
+			if len(args) != len(c.wantArgs) {
+				t.Fatalf("args = %v, want %v", args, c.wantArgs)
+			}
+			for i := range args {
+				if args[i] != c.wantArgs[i] {
+					t.Fatalf("args = %v, want %v", args, c.wantArgs)
+				}
+			}
+		})
+	}
+}
+
+func TestDoTableColumnsRejectsInvalidTableName(t *testing.T) {
+	_, err := DoTableColumns(context.Background(), &sysin.GenCodesColumnListInp{Table: "sys_user; DROP TABLE x"}, gendao.CGenDaoInput{})
+	if err == nil || !strings.Contains(err.Error(), "非法的表名") {
+		t.Fatalf("expected invalid table name error, got %v", err)
 	}
 }

@@ -32,7 +32,8 @@ func (s *sPay) RegisterNotifyCall() {
 
 // Notify 异步通知
 func (s *sPay) Notify(ctx context.Context, in *payin.PayNotifyInp) (res *payin.PayNotifyModel, err error) {
-	data, err := payment.New(in.PayType).Notify(ctx, payin.NotifyInp{})
+	client := payment.New(in.PayType)
+	data, err := client.Notify(ctx, payin.NotifyInp{})
 	if err != nil {
 		return
 	}
@@ -44,6 +45,12 @@ func (s *sPay) Notify(ctx context.Context, in *payin.PayNotifyInp) (res *payin.P
 
 	if models == nil {
 		err = gerror.Newf("商户订单号[%v]不存在支付记录，请检查", data.OutTradeNo)
+		return
+	}
+
+	// 回调路径、商户单号、支付方式、商户/应用配置及三方订单总金额必须全部匹配，
+	// 实付金额必须合法且不高于总金额；任一不符时不得更新支付状态或执行业务回调。
+	if err = payment.CheckNotify(client, in.PayType, data, models); err != nil {
 		return
 	}
 

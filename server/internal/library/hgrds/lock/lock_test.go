@@ -18,14 +18,15 @@ import (
 	"time"
 )
 
-func TestMain(m *testing.M) {
+func requireRedisIntegration(t *testing.T) {
+	t.Helper()
 	if os.Getenv("HOTGO_REDIS_INTEGRATION") != "1" {
-		return
+		t.Skip("set HOTGO_REDIS_INTEGRATION=1 to run Redis-backed lock tests")
 	}
-	os.Exit(m.Run())
 }
 
 func TestDefaultLock(t *testing.T) {
+	requireRedisIntegration(t)
 	var wg sync.WaitGroup
 	wg.Add(2)
 	go func() {
@@ -79,6 +80,7 @@ func TestDefaultLock(t *testing.T) {
 
 func TestNewLock(t *testing.T) {
 	locker := lock.NewConfig(time.Second*30, time.Second)
+	requireRedisIntegration(t)
 	var wg sync.WaitGroup
 	wg.Add(2)
 	go func() {
@@ -110,6 +112,7 @@ func TestNewLock(t *testing.T) {
 
 func TestNewLock2(t *testing.T) {
 	locker := lock.NewConfig(time.Second*30, time.Second)
+	requireRedisIntegration(t)
 	var wg sync.WaitGroup
 	wg.Add(2)
 	count := 0
@@ -160,6 +163,7 @@ func Test_Fix_watchDogMemoryLeak(t *testing.T) {
 }
 
 func TestTryLockFunc(t *testing.T) {
+	requireRedisIntegration(t)
 	ctx := context.Background()
 	name := "test:trylockfunc:" + time.Now().Format("150405.000000000")
 

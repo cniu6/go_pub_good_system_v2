@@ -74,6 +74,15 @@ go run main.go tools -m=cache -a1=file -a2=redis -a3=overwrite -a4=delete-source
 
 不迁移也可以，代价只是所有用户需重新登录、未完成的分片上传需重传。
 
+### 登录凭据与本地验证
+
+- HTTP 接口使用 `Authorization` 请求头；不再接受 URL/表单中的 `authorization`。前后端应配套升级，旧的带令牌下载链接不再生效。
+- WebSocket 通过握手请求头传递凭据，服务端只选择不含凭据的 `hotgo` 子协议；反向代理必须透传 `Sec-WebSocket-Protocol`，禁止把该头记录到访问日志。生产必须使用 HTTPS/WSS。
+- 导出经统一 HTTP 客户端鉴权后下载 Blob；微信授权接口返回授权地址，由前端跳转，不再携带登录令牌导航。
+- 无外部服务的后端回归：在 server 目录运行 `go build ./...`、`go vet ./...`、`go test ./...`。在 web 目录运行 `npm run test:unit` 和 `npm run build`。
+- 真实数据库、Redis 锁、外部 IP 查询等集成用例默认明确跳过，不能把单元测试通过当成真实基础设施验证；开启方式和部署注意事项见[安装文档](docs/guide-zh-CN/start-installation.md)。
+- 未做容量压测，不承诺 file/SQL/Redis 驱动达到“10 万并发”或“10 万 QPS”；高并发优先 Redis，并按真实业务链路和部署资源压测。
+
 ## 特征
 
 - 高生产率：极强的可扩展性，应用化、模块化、插件化机制敏捷开发，几分钟即可搭建一个应用开发骨架。

@@ -7,7 +7,6 @@ package views
 
 import (
 	"context"
-	"fmt"
 	"regexp"
 	"strings"
 
@@ -20,15 +19,53 @@ import (
 	"github.com/gogf/gf/v2/text/gregex"
 	"github.com/gogf/gf/v2/text/gstr"
 	"github.com/gogf/gf/v2/util/gconv"
+	"hotgo/utility/validate"
 )
 
 // DoTableColumns 获取指定表生成字段列表
 func DoTableColumns(ctx context.Context, in *sysin.GenCodesColumnListInp, config gendao.CGenDaoInput) (fields []*sysin.GenCodesColumnListModel, err error) {
-	var (
-		sql  string
-		conf = g.DB(in.Name).GetConfig()
-	)
+	if err = validate.PreFilter(ctx, in); err != nil {
+		return nil, err
+	}
 
+	fields, err = tableColumns(ctx, g.DB(in.Name), in, config)
+	return
+}
+
+// tableColumns 使用传入的 DB 查询列信息，便于离线校验SQL构造。
+func tableColumns(ctx context.Context, db gdb.DB, in *sysin.GenCodesColumnListInp, config gendao.CGenDaoInput) (fields []*sysin.GenCodesColumnListModel, err error) {
+	conf := db.GetConfig()
+	sql, args := tableColumnsSQL(conf, in.Table)
+
+	err = db.Ctx(ctx).Raw(sql, args...).Scan(&fields)
+	if err != nil {
+		return nil, err
+	}
+
+	if len(fields) == 0 {
+		return
+	}
+
+	for _, field := range fields {
+		if conf.Type == consts.DBPgsql && field.DefaultValue != nil {
+			// PG 读回的是默认值表达式而非字面值，不清洗会原样写进生成代码
+			if v, ok := cleanPgDefault(gconv.String(field.DefaultValue)); ok {
+				field.DefaultValue = v
+			} else {
+				field.DefaultValue = nil
+			}
+		}
+		if in.IsLink == 1 {
+			CustomLinkAttributes(ctx, in.Alias, field, config)
+		} else {
+			CustomAttributes(ctx, field, config)
+		}
+	}
+	return
+}
+
+// tableColumnsSQL 构造列信息查询及绑定参数，表名始终通过参数传入。
+func tableColumnsSQL(conf *gdb.ConfigNode, table string) (sql string, args []any) {
 	// 根据数据库类型使用不同的SQL
 	if conf.Type == consts.DBPgsql {
 		// PostgreSQL: 使用pg_catalog查询列详细信息
@@ -65,38 +102,15 @@ func DoTableColumns(ctx context.Context, in *sysin.GenCodesColumnListInp, config
 			LEFT JOIN pg_constraint pk ON pk.conrelid = c.oid AND pk.contype = 'p' AND a.attnum = ANY(pk.conkey)
 			LEFT JOIN pg_constraint uk ON uk.conrelid = c.oid AND uk.contype = 'u' AND a.attnum = ANY(uk.conkey)
 			WHERE n.nspname = 'public'
-				AND c.relname = '` + in.Table + `'
+				AND c.relname = ?
 				AND a.attnum > 0
 				AND NOT a.attisdropped
 			ORDER BY a.attnum`
+		args = []any{table}
 	} else {
 		// MySQL: 使用information_schema.COLUMNS
-		sql = fmt.Sprintf("SELECT ORDINAL_POSITION as id, COLUMN_NAME as name, COLUMN_COMMENT as dc, DATA_TYPE as dataType, COLUMN_TYPE as sqlType, CHARACTER_MAXIMUM_LENGTH as length, IS_NULLABLE as isAllowNull, COLUMN_DEFAULT as defaultValue, COLUMN_KEY as `index`, EXTRA as extra FROM information_schema.COLUMNS WHERE TABLE_SCHEMA = '%s' AND TABLE_NAME = '%s' ORDER BY id ASC", conf.Name, in.Table)
-	}
-
-	err = g.DB(in.Name).Ctx(ctx).Raw(sql).Scan(&fields)
-	if err != nil {
-		return nil, err
-	}
-
-	if len(fields) == 0 {
-		return
-	}
-
-	for _, field := range fields {
-		if conf.Type == consts.DBPgsql && field.DefaultValue != nil {
-			// PG 读回的是默认值表达式而非字面值，不清洗会原样写进生成代码
-			if v, ok := cleanPgDefault(gconv.String(field.DefaultValue)); ok {
-				field.DefaultValue = v
-			} else {
-				field.DefaultValue = nil
-			}
-		}
-		if in.IsLink == 1 {
-			CustomLinkAttributes(ctx, in.Alias, field, config)
-		} else {
-			CustomAttributes(ctx, field, config)
-		}
+		sql = "SELECT ORDINAL_POSITION as id, COLUMN_NAME as name, COLUMN_COMMENT as dc, DATA_TYPE as dataType, COLUMN_TYPE as sqlType, CHARACTER_MAXIMUM_LENGTH as length, IS_NULLABLE as isAllowNull, COLUMN_DEFAULT as defaultValue, COLUMN_KEY as `index`, EXTRA as extra FROM information_schema.COLUMNS WHERE TABLE_SCHEMA = ? AND TABLE_NAME = ? ORDER BY id ASC"
+		args = []any{conf.Name, table}
 	}
 	return
 }

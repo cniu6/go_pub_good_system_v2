@@ -13,6 +13,7 @@
     "serve": "pnpm run dev",
     "dev": "vite",
     "build": "vite build && esno ./build/script/postBuild.ts",
+    "test:unit": "esno --test tests/*.test.ts",
     "build:no-cache": "pnpm clean:cache && pnpm run build",
     "report": "cross-env REPORT=true pnpm run build",
     "preview": "pnpm run build && vite preview",
@@ -167,6 +168,6 @@
   },
   "homepage": "https://github.com/bufanyun/hotgo",
   "engines": {
-    "node": ">=16"
+    "node": "^20.19.0 || >=22.12.0"
   }
 }

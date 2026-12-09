@@ -806,6 +806,9 @@ func (c *AdapterFile) entriesLocked(cleanup bool) (map[string]*fileContent, *Sca
 			continue
 		}
 		if content.Key == "" {
+			// 旧格式没有 key 字段；用文件名（原始 key 的 SHA-256）作为占位 key，
+			// 避免多条记录折叠到空 key 并互相误判为重复损坏。
+			content.Key = strings.TrimSuffix(f.Name(), ".cache")
 			report.Legacy++
 		}
 		if _, exists := entries[content.Key]; exists {

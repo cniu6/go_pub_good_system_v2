@@ -1,78 +1,41 @@
 package storager
 
 import (
-	"crypto/md5"
+	"bytes"
 	"fmt"
-	"io"
 	"os"
 	"path/filepath"
 	"testing"
 )
 
 func TestMergePartFile(t *testing.T) {
-	srcFile, err := os.Open("1.zip")
-	if os.IsNotExist(err) {
-		t.Skip("requires the optional 1.zip multipart fixture")
-	}
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer srcFile.Close()
-
-	fileInfo, err := srcFile.Stat()
-	if err != nil {
-		t.Fatal(err)
-	}
-	if fileInfo.Size() == 0 {
-		t.Skip("multipart fixture is empty")
-	}
-
-	hash := md5.New()
-	if _, err = io.Copy(hash, srcFile); err != nil {
-		t.Fatal(err)
-	}
-	fileHash := fmt.Sprintf("%x", hash.Sum(nil))
-
-	tmpDir := t.TempDir()
-	dstPath := filepath.Join(t.TempDir(), "2.zip")
-	const singleSize = int64(1024 * 1024 * 100)
-	chunks := int(fileInfo.Size() / singleSize)
-	if fileInfo.Size()%singleSize != 0 {
-		chunks++
-	}
-	if _, err = srcFile.Seek(0, io.SeekStart); err != nil {
-		t.Fatal(err)
-	}
-	for j := 0; j < chunks; j++ {
-		partSize := singleSize
-		if j == chunks-1 {
-			partSize = fileInfo.Size() - int64(j)*singleSize
-		}
-		partData := make([]byte, partSize)
-		if _, err = io.ReadFull(srcFile, partData); err != nil {
-			t.Fatal(err)
-		}
-		partPath := filepath.Join(tmpDir, fmt.Sprintf("%d", j+1))
-		if err = os.WriteFile(partPath, partData, 0o600); err != nil {
-			t.Fatal(err)
-		}
-	}
-
-	if err = MergePartFile(tmpDir, dstPath); err != nil {
-		t.Fatal(err)
-	}
-
-	f2, err := os.Open(dstPath)
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer f2.Close()
-	hash2 := md5.New()
-	if _, err = io.Copy(hash2, f2); err != nil {
-		t.Fatal(err)
-	}
-	fileHash2 := fmt.Sprintf("%x", hash2.Sum(nil))
-	if fileHash != fileHash2 {
-		t.Fatalf("hash mismatch: source=%s merged=%s", fileHash, fileHash2)
+	for _, chunks := range []int{1, 3, 12} {
+		t.Run(fmt.Sprintf("%d_parts", chunks), func(t *testing.T) {
+			tmpDir := t.TempDir()
+			dstPath := filepath.Join(t.TempDir(), "merged.bin")
+			var want []byte
+			for part := 1; part <= chunks; part++ {
+				// 每片内容不同，最后一片更短，同时覆盖两位数分片的排序。
+				size := 1024
+				if part == chunks {
+					size = 17
+				}
+				data := bytes.Repeat([]byte{byte(part)}, size)
+				want = append(want, data...)
+				if err := os.WriteFile(filepath.Join(tmpDir, fmt.Sprint(part)), data, 0o600); err != nil {
+					t.Fatal(err)
+				}
+			}
+			if err := MergePartFile(tmpDir, dstPath); err != nil {
+				t.Fatal(err)
+			}
+			got, err := os.ReadFile(dstPath)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if !bytes.Equal(got, want) {
+				t.Fatalf("merged content mismatch: got %d bytes, want %d", len(got), len(want))
+			}
+		})
 	}
 }

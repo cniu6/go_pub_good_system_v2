@@ -3,7 +3,7 @@
     v-model:show="visible"
     preset="card"
     :title="memberName ? `${memberName} - 登录设备` : '登录设备'"
-    :style="{ width: dialogWidth }"
+    class="login-session-modal"
     :mask-closable="false"
   >
     <n-spin :show="loading" description="正在加载登录设备...">
@@ -44,7 +44,6 @@
   import { computed, ref, watch } from 'vue';
   import { useMessage } from 'naive-ui';
   import { getLoginSessions, kickLoginSession } from '@/api/system/user';
-  import { adaModalWidth } from '@/utils/hotgo';
 
   interface LoginSessionItem {
     sessionId: string;
@@ -67,7 +66,6 @@
   const loading = ref(false);
   const kickingSessionId = ref('');
   const sessions = ref<LoginSessionItem[]>([]);
-  const dialogWidth = computed(() => adaModalWidth(720));
 
   const visible = computed({
     get: () => props.showModal,
@@ -107,3 +105,9 @@
     return value.replace('T', ' ').slice(0, 19);
   }
 </script>
+
+<style scoped>
+  .login-session-modal {
+    width: min(720px, calc(100vw - 32px));
+  }
+</style>

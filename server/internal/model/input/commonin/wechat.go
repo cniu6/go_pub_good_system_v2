@@ -7,11 +7,14 @@ package commonin
 
 // WechatAuthorizeInp 微信用户授权
 type WechatAuthorizeInp struct {
-	Type         string `json:"type"  v:"required#授权类型不能为空" dc:"授权类型"`
-	SyncRedirect string `json:"syncRedirect"  v:"required#同步跳转地址不能为空" dc:"同步跳转地址"`
+	Type          string `json:"type"  v:"required#授权类型不能为空" dc:"授权类型"`
+	SyncRedirect  string `json:"syncRedirect"  v:"required#同步跳转地址不能为空" dc:"同步跳转地址"`
+	Authorization string `json:"-"`
 }
 
-type WechatAuthorizeModel struct{}
+type WechatAuthorizeModel struct {
+	Url string `json:"url" dc:"微信授权地址"`
+}
 
 // WechatAuthorizeCallInp 微信用户授权回调
 type WechatAuthorizeCallInp struct {

@@ -46,6 +46,14 @@ func TestMigrateDryRunIsReadOnly(t *testing.T) {
 	if err := srcWithExpire.SetWithExpire(ctx, epochKey, 1, time.Time{}); err != nil {
 		t.Fatal(err)
 	}
+	if err := src.Set(ctx, "config:temporary", "not-migrated", time.Hour); err != nil {
+		t.Fatal(err)
+	}
+	// SetWithExpire 会把已到期时间当删除；直接写入过期文件以覆盖扫描统计。
+	if err := os.WriteFile(filepath.Join(dir, "94db4d4fb22cb834b91c42127a6113065b515dde77a0ad145309be5cf7f86169.cache"),
+		[]byte(`{"key":"token:app:expired","duration":1,"data":"gone"}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
 
 	before, err := os.ReadDir(dir)
 	if err != nil {
@@ -56,7 +64,7 @@ func TestMigrateDryRunIsReadOnly(t *testing.T) {
 	if err != nil {
 		t.Fatalf("dry-run must succeed: %v", err)
 	}
-	if report.Planned != 2 || report.Copied != 0 {
+	if report.Scanned != 4 || report.Expired != 1 || report.Planned != 2 || report.Copied != 0 {
 		t.Fatalf("unexpected report: %+v", report)
 	}
 	if _, err := dst.Get(ctx, tokenKey); err == nil {
@@ -167,9 +175,12 @@ func TestMigrateRejectsUnknownLegacyAndCorruptFile(t *testing.T) {
 		}
 		src := file.NewAdapterFile(dir)
 		dst := gcache.NewAdapterMemory()
-		_, err := migrateAdapters(ctx, src, "file", dst, "memory", MigrateOptions{DryRun: true})
+		report, err := migrateAdapters(ctx, src, "file", dst, "memory", MigrateOptions{DryRun: true})
 		if err == nil || !strings.Contains(err.Error(), "旧格式") {
 			t.Fatalf("legacy file must be rejected: err=%v", err)
+		}
+		if report.Scanned != 1 || report.LegacyFiles != 1 || report.Planned != 0 || report.Copied != 0 {
+			t.Fatalf("unexpected legacy report: %+v", report)
 		}
 	})
 
@@ -183,9 +194,12 @@ func TestMigrateRejectsUnknownLegacyAndCorruptFile(t *testing.T) {
 		}
 		src := file.NewAdapterFile(dir)
 		dst := gcache.NewAdapterMemory()
-		_, err := migrateAdapters(ctx, src, "file", dst, "memory", MigrateOptions{DryRun: true})
+		report, err := migrateAdapters(ctx, src, "file", dst, "memory", MigrateOptions{DryRun: true})
 		if err == nil || !strings.Contains(err.Error(), "损坏") {
 			t.Fatalf("corrupt file must be rejected: err=%v", err)
+		}
+		if report.Scanned != 1 || report.Corrupted != 1 || report.Planned != 0 || report.Copied != 0 {
+			t.Fatalf("unexpected corrupt report: %+v", report)
 		}
 	})
 }

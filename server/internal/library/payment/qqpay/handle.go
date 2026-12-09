@@ -15,7 +15,9 @@ import (
 	"github.com/gogf/gf/v2/util/gconv"
 	"github.com/gogf/gf/v2/util/grand"
 	"hotgo/internal/consts"
+	"hotgo/internal/library/payment/notify"
 	"hotgo/internal/model"
+	"hotgo/internal/model/entity"
 	"hotgo/internal/model/input/payin"
 )
 
@@ -74,11 +76,21 @@ func (h *qqPay) Notify(ctx context.Context, in payin.NotifyInp) (res *payin.Noti
 		err = gerror.New("订单中没有找到商户单号！")
 		return
 	}
-
+	if notify.Appid == "" || notify.MchId == "" {
+		err = gerror.New("订单中没有找到应用ID或商户号！")
+		return
+	}
+	if notify.Appid != h.config.QQPayAppId || notify.MchId != h.config.QQPayMchId {
+		err = gerror.New("QQ应用ID或商户号与当前配置不一致！")
+		return
+	}
 	res = new(payin.NotifyModel)
 	res.TransactionId = notify.TransactionId
 	res.OutTradeNo = notify.OutTradeNo
 	res.PayAt = gtime.New(notify.TimeEnd)
+	res.AppId = notify.Appid
+	res.MchId = notify.MchId
+	res.TotalAmount = gconv.Float64(notify.TotalFee) / 100
 	// cash_fee 为现金支付金额；coupon_fee 为代金券金额，不能作为实付金额
 	if notify.CashFee != "" {
 		res.ActualAmount = gconv.Float64(notify.CashFee) / 100
@@ -86,6 +98,21 @@ func (h *qqPay) Notify(ctx context.Context, in payin.NotifyInp) (res *payin.Noti
 		res.ActualAmount = gconv.Float64(notify.TotalFee) / 100
 	} // 转为元，和系统内保持一至
 	return
+}
+
+// NotifyBindings 校验三方通知验签后的绑定信息与支付记录是否一致
+func (h *qqPay) NotifyBindings(data *payin.NotifyModel, pay *entity.PayLog) error {
+	if data == nil || pay == nil {
+		return gerror.New("支付通知参数不完整")
+	}
+	if data.AppId == "" || data.MchId == "" ||
+		data.AppId != h.config.QQPayAppId || data.MchId != h.config.QQPayMchId {
+		return gerror.New("支付通知应用ID或商户号与当前配置不一致，拒绝处理")
+	}
+	if pay.PayType != consts.PayTypeQQPay || pay.MchId != h.config.QQPayMchId {
+		return gerror.New("支付记录与当前QQ支付配置不一致，拒绝处理")
+	}
+	return notify.CheckAmount(data.TotalAmount, data.ActualAmount, pay.PayAmount)
 }
 
 // CreateOrder 创建订单

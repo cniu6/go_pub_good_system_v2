@@ -62,8 +62,9 @@ export default () => {
       const url = new URL(wsAddr, window.location.origin);
       if (url.protocol === 'https:') url.protocol = 'wss:';
       if (url.protocol === 'http:') url.protocol = 'ws:';
-      url.searchParams.set('authorization', useUserStore.token);
-      socket = new WebSocket(url.href);
+      url.searchParams.delete('authorization');
+      // 浏览器不支持自定义 Authorization 头；凭据放在握手头中，服务端只回显 hotgo。
+      socket = new WebSocket(url.href, ['hotgo', `hotgo-auth.${useUserStore.token}`]);
       init();
       if (lockReconnect) {
         lockReconnect = false;

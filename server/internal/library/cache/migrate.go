@@ -39,8 +39,7 @@ type MigrateOptions struct {
 
 // MigrateReport 迁移结果。
 type MigrateReport struct {
-	Scanned       int      // 源驱动扫描到的可迁移键
-	Skipped       int      // 非迁移命名空间
+	Scanned       int      // 源驱动扫描到的记录（含已过期、旧格式与损坏）
 	Expired       int      // 已过期
 	Existing      int      // 目标已存在且未覆盖（硬冲突，禁止切换）
 	Overwritten   int      // 目标已存在且被显式覆盖（不算失败）
@@ -152,6 +151,7 @@ func sourceSnapshot(ctx context.Context, adapter gcache.Adapter, mode string) ([
 		report.LegacyFiles = scan.Legacy
 		report.Corrupted = scan.Corrupted
 		report.Expired += scan.Expired
+		report.Scanned = scan.Valid + scan.Expired + scan.Corrupted
 		for _, entry := range entries {
 			items = append(items, snapshotItem{
 				Key:      entry.Key,
@@ -166,6 +166,7 @@ func sourceSnapshot(ctx context.Context, adapter gcache.Adapter, mode string) ([
 		}
 		report.Corrupted = scan.Corrupted
 		report.Expired += scan.Expired
+		report.Scanned = scan.Valid + scan.Expired + scan.Corrupted
 		for _, entry := range entries {
 			items = append(items, snapshotItem{
 				Key:      entry.Key,
@@ -182,6 +183,7 @@ func sourceSnapshot(ctx context.Context, adapter gcache.Adapter, mode string) ([
 		if err != nil {
 			return nil, report, fmt.Errorf("扫描 redis 缓存失败: %w", err)
 		}
+		report.Scanned = len(keys)
 		_, atomicRedis := adapter.(*gcache.AdapterRedis)
 		for _, key := range keys {
 			if atomicRedis {
@@ -345,7 +347,6 @@ func migrateAdapters(ctx context.Context, src gcache.Adapter, srcMode string, ds
 	if err != nil {
 		return report, fmt.Errorf("扫描源驱动失败: %w", err)
 	}
-	report.Scanned = len(items) + report.Expired
 
 	// 旧格式/损坏文件说明源数据无法无损枚举，一律拒绝，不能只迁一部分令牌。
 	if report.LegacyFiles > 0 || report.Corrupted > 0 {
@@ -574,16 +575,6 @@ func expireTimeFromMilli(milli int64) time.Time {
 		return time.Time{}
 	}
 	return time.UnixMilli(milli)
-}
-
-// isMigratable 判断键是否属于需要持久迁移的命名空间。
-func isMigratable(key string) bool {
-	for _, prefix := range migratablePrefixes {
-		if strings.HasPrefix(key, prefix) {
-			return true
-		}
-	}
-	return false
 }
 
 // migratableKeys 按命名空间扫描，Redis 走 SCAN，避免 KEYS * 阻塞生产实例。

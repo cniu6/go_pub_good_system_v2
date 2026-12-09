@@ -14,7 +14,9 @@ import (
 	"github.com/gogf/gf/v2/os/gfile"
 	"github.com/gogf/gf/v2/util/gconv"
 	"hotgo/internal/consts"
+	"hotgo/internal/library/payment/notify"
 	"hotgo/internal/model"
+	"hotgo/internal/model/entity"
 	"hotgo/internal/model/input/payin"
 )
 
@@ -92,13 +94,44 @@ func (h *aliPay) Notify(ctx context.Context, in payin.NotifyInp) (res *payin.Not
 		err = gerror.New("订单中没有找到商户单号！")
 		return
 	}
+	if notify.AppId == "" {
+		err = gerror.New("订单中没有找到应用ID！")
+		return
+	}
+	if notify.AppId != h.config.AliPayAppId {
+		err = gerror.New("支付宝应用ID与当前配置不一致！")
+		return
+	}
 
 	res = new(payin.NotifyModel)
 	res.TransactionId = notify.TradeNo
 	res.OutTradeNo = notify.OutTradeNo
 	res.PayAt = notify.GmtPayment
-	res.ActualAmount = gconv.Float64(notify.ReceiptAmount)
+	res.AppId = notify.AppId
+	res.TotalAmount = gconv.Float64(notify.TotalAmount)
+	// receipt_amount 为商家实收金额，并非买家现金实付；保留原有聚合
+	// 语义写入 ActualAmount，仅用于业务侧既有入账保护逻辑。
+	// TRADE_SUCCESS 回调也可能为空，此时按业务约定回退到 total_amount。
+	if notify.ReceiptAmount != "" {
+		res.ActualAmount = gconv.Float64(notify.ReceiptAmount)
+	} else {
+		res.ActualAmount = gconv.Float64(notify.TotalAmount)
+	}
 	return
+}
+
+// NotifyBindings 校验三方通知验签后的绑定信息与支付记录是否一致
+func (h *aliPay) NotifyBindings(data *payin.NotifyModel, pay *entity.PayLog) error {
+	if data == nil || pay == nil {
+		return gerror.New("支付通知参数不完整")
+	}
+	if data.AppId == "" || data.AppId != h.config.AliPayAppId {
+		return gerror.New("支付通知应用ID与当前配置不一致，拒绝处理")
+	}
+	if pay.PayType != consts.PayTypeAliPay || pay.MchId != h.config.AliPayAppId {
+		return gerror.New("支付记录与当前支付宝配置不一致，拒绝处理")
+	}
+	return notify.CheckAmount(data.TotalAmount, data.ActualAmount, pay.PayAmount)
 }
 
 // CreateOrder 创建订单

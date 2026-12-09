@@ -22,9 +22,17 @@ import (
 	"hotgo/internal/service"
 	"hotgo/utility/convert"
 	"hotgo/utility/excel"
+	"strings"
 )
 
 type sSysServeLog struct{}
+
+// serveLogLikeEscaper 转义 LIKE 查询中的通配符，防止用户输入 %、_ 被当作通配符
+var serveLogLikeEscaper = strings.NewReplacer("!", "!!", "%", "!%", "_", "!_")
+
+func serveLogLikeKeyword(s string) string {
+	return "%" + serveLogLikeEscaper.Replace(s) + "%"
+}
 
 func NewSysServeLog() *sSysServeLog {
 	return &sSysServeLog{}
@@ -51,10 +59,10 @@ func (s *sSysServeLog) List(ctx context.Context, in *sysin.ServeLogListInp) (lis
 	// 非生产环境，允许关键词查询日志
 	// 生成环境使用需谨慎，日志量大易产生慢日志
 	if !gmode.IsProduct() && in.Content != "" {
-		like := "%" + in.Content + "%"
+		like := serveLogLikeKeyword(in.Content)
 		contentCol := dao.SysServeLog.Columns().Content
 		stackCol := dao.SysServeLog.Columns().Stack
-		mod = mod.Where(fmt.Sprintf("(%s LIKE ? OR %s LIKE ?)", contentCol, stackCol), like, like)
+		mod = mod.Where(fmt.Sprintf("(%s LIKE ? ESCAPE '!' OR %s LIKE ? ESCAPE '!')", contentCol, stackCol), like, like)
 	}
 
 	// 查询日志级别

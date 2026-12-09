@@ -55,15 +55,33 @@ func setupWSTestEnv(t *testing.T) {
 
 // wsTestClient 建立一对真实 WebSocket 连接并启动 Client 的读写协程。
 type wsTestClient struct {
-	client *Client
-	server *websocket.Conn // 业务侧（服务端 conn，NewClient 持有）
-	remote *websocket.Conn // 测试侧（模拟前端）
+	client     *Client
+	server     *websocket.Conn // 业务侧（服务端 conn，NewClient 持有）
+	remote     *websocket.Conn // 测试侧（模拟前端）
 	serverHTTP *httptest.Server
+	writeDone  <-chan struct{}
+}
+
+func waitForTerminalKick(t *testing.T, client *Client) {
+	t.Helper()
+	select {
+	case <-client.done:
+		// kickAndClose 先设置 terminalKick 再关闭 done，因此 done 就绪即状态已持久化。
+		if !client.terminalKick.Load() {
+			t.Fatal("client closed without terminal kick state")
+		}
+	case <-time.After(3 * time.Second):
+		t.Fatal("terminal kick state was not set after token revocation")
+	}
 }
 
 // newWSClientPair 通过真实 HTTP upgrade 构造 Client，并启动其读写协程。
 // auth 为空表示测试内部构造的不带令牌连接（用于 DelUsers/SendMsg 等非鉴权测试）。
 func newWSClientPair(t *testing.T, auth string, user *model.Identity) *wsTestClient {
+	return newWSClientPairWithWriteStart(t, auth, user, nil)
+}
+
+func newWSClientPairWithWriteStart(t *testing.T, auth string, user *model.Identity, startWrite <-chan struct{}) *wsTestClient {
 	t.Helper()
 	upgrader := websocket.Upgrader{CheckOrigin: func(r *http.Request) bool { return true }}
 
@@ -113,10 +131,35 @@ func newWSClientPair(t *testing.T, auth string, user *model.Identity) *wsTestCli
 	client := NewClient(r, serverConn, uint64(time.Now().Unix()))
 	pair := &wsTestClient{client: client, server: serverConn, remote: remote, serverHTTP: srv}
 	registerForTest(t, client)
-	go client.read()
-	go client.write()
+	readDone, writeDone, stop := make(chan struct{}), make(chan struct{}), make(chan struct{})
+	pair.writeDone = writeDone
+	go func() {
+		defer close(readDone)
+		client.read()
+	}()
+	go func() {
+		defer close(writeDone)
+		if startWrite != nil {
+			select {
+			case <-startWrite:
+			case <-stop:
+				return
+			}
+		}
+		client.write()
+	}()
 	t.Cleanup(func() {
+		close(stop)
 		client.close()
+		_ = serverConn.Close()
+		_ = remote.Close()
+		for _, done := range []<-chan struct{}{readDone, writeDone} {
+			select {
+			case <-done:
+			case <-time.After(3 * time.Second):
+				t.Error("websocket test goroutine did not finish")
+			}
+		}
 		unregisterForTest(client)
 	})
 	return pair
@@ -176,16 +219,20 @@ func TestRevokedTokenKicksWebSocket(t *testing.T) {
 func TestRevokedTokenRejectsMessage(t *testing.T) {
 	setupWSTestEnv(t)
 	user, header := newTestIdentity(t, 91002)
-	pair := newWSClientPair(t, header, user)
+	writeGate := make(chan struct{})
+	pair := newWSClientPairWithWriteStart(t, header, user, writeGate)
 
 	if err := token.RevokeUser(context.Background(), user.App, user.Id); err != nil {
 		t.Fatal(err)
 	}
 
+	// 写协程尚未关闭 TCP 连接，避免测试的发包与服务端关闭竞速。
 	_ = pair.remote.SetWriteDeadline(time.Now().Add(time.Second))
 	if err := pair.remote.WriteJSON(WRequest{Event: "ping"}); err != nil {
 		t.Fatal(err)
 	}
+	waitForTerminalKick(t, pair.client)
+	close(writeGate)
 	_ = pair.remote.SetReadDeadline(time.Now().Add(3 * time.Second))
 	var reply WResponse
 	if err := pair.remote.ReadJSON(&reply); err != nil {
@@ -232,6 +279,83 @@ func TestDelUsersOnlyRemovesOneConnection(t *testing.T) {
 	}
 	if len(manager.GetUserClient(u.Id)) != 0 {
 		t.Fatal("all connections should be removed")
+	}
+}
+
+// TestKickAndCloseWithFullQueue 发送队列已满时仍能发出踢出信号，且不读取 Send 中的敏感消息。
+func TestKickAndCloseWithFullQueue(t *testing.T) {
+	c := &Client{
+		ID:          "kick-full-queue",
+		Send:        make(chan *WResponse, 1),
+		closeSignal: make(chan struct{}, 1),
+		done:        make(chan struct{}),
+	}
+	secret := &WResponse{Event: "private-message", Data: "secret"}
+	c.Send <- secret
+
+	c.kickAndClose()
+
+	if !c.isClosed() {
+		t.Fatal("kickAndClose must close the client")
+	}
+	if !c.terminalKick.Load() {
+		t.Fatal("terminal kick state was not set when the send queue was full")
+	}
+	select {
+	case message := <-c.Send:
+		if message != secret {
+			t.Fatalf("kickAndClose must not drain queued messages, got %q", message.Event)
+		}
+	default:
+		t.Fatal("queued message was removed from the send queue")
+	}
+}
+
+// TestDelUsersDoesNotMutateBorrowedSlice GetUserClient 返回底层 slice；删除连接不得改写调用方已持有的快照。
+func TestDelUsersDoesNotMutateBorrowedSlice(t *testing.T) {
+	manager := NewClientManager()
+	u := &model.Identity{Id: 92002, App: consts.AppAdmin}
+	c1 := &Client{ID: "conn-1", User: u}
+	c2 := &Client{ID: "conn-2", User: u}
+	key := GetUserKey(u.Id)
+	manager.AddUsers(key, c1)
+	manager.AddUsers(key, c2)
+
+	snapshot := manager.GetUserClient(u.Id)
+	if len(snapshot) != 2 {
+		t.Fatalf("expected two clients, got %d", len(snapshot))
+	}
+	if !manager.DelUsers(c1) {
+		t.Fatal("DelUsers should report removing c1")
+	}
+	if snapshot[0] != c1 || snapshot[1] != c2 {
+		t.Fatalf("DelUsers mutated a slice returned by GetUserClient: %v", snapshot)
+	}
+	if remaining := manager.GetUserClient(u.Id); len(remaining) != 1 || remaining[0] != c2 {
+		t.Fatalf("manager should keep only c2, got %v", remaining)
+	}
+}
+
+// TestWriterWritesKickWhenCloseSignalRacesWithEnqueue 覆盖关闭信号先于 kick 入队被 select 选中的交错，
+// writer 不得在拿到 kick 前关闭连接，也不能让敏感消息抢在 kick 前面写出。
+func TestWriterWritesKickWhenCloseSignalRacesWithEnqueue(t *testing.T) {
+	setupWSTestEnv(t)
+	user, header := newTestIdentity(t, 91009)
+	writeGate := make(chan struct{})
+	pair := newWSClientPairWithWriteStart(t, header, user, writeGate)
+
+	// 直接构造交错的时序：writer 尚未启动，closeSignal 与终止踢出状态均已就绪。
+	pair.client.close()        // 普通关闭先发布 closeSignal。
+	pair.client.kickAndClose() // 随后令牌失效；原子状态必须压过已就绪的 closeSignal。
+	close(writeGate)
+
+	_ = pair.remote.SetReadDeadline(time.Now().Add(4 * time.Second))
+	var reply WResponse
+	if err := pair.remote.ReadJSON(&reply); err != nil {
+		t.Fatalf("expected writer kick after close signal: %v", err)
+	}
+	if reply.Event != "kick" {
+		t.Fatalf("expected kick event, got %q", reply.Event)
 	}
 }
 
@@ -308,14 +432,24 @@ func TestTokenValidChecksRealConnection(t *testing.T) {
 	}
 }
 
-// TestAuthorizationFromQuery 兼容 query 参数里的 authorization（部分 WS 客户端不支持自定义 header）。
-func TestAuthorizationFromQuery(t *testing.T) {
+// TestAuthorizationFromWebSocketSubprotocol 浏览器 WebSocket 从子协议读取凭据，不接受 URL 中的令牌。
+func TestAuthorizationFromWebSocketSubprotocol(t *testing.T) {
 	setupWSTestEnv(t)
 	_, header := newTestIdentity(t, 91005)
 	httpReq := httptest.NewRequest(http.MethodGet, "http://example.test/ws?authorization="+url.QueryEscape(header), nil)
+	httpReq.Header.Set("Upgrade", "websocket")
+	httpReq.Header.Set("Connection", "Upgrade")
+	httpReq.Header.Set("Sec-WebSocket-Protocol", "hotgo, "+token.WebSocketAuthPrefix+header)
 	r := &ghttp.Request{Request: httpReq}
 	if got := token.GetAuthorization(r); !strings.EqualFold(got, header) {
-		t.Fatalf("query authorization not parsed: got %q", got)
+		t.Fatalf("websocket subprotocol authorization not parsed: got %q", got)
+	}
+
+	// URL 单独携带令牌必须被拒绝，避免登录凭据进入日志/历史记录。
+	httpReq = httptest.NewRequest(http.MethodGet, "http://example.test/ws?authorization="+url.QueryEscape(header), nil)
+	r = &ghttp.Request{Request: httpReq}
+	if got := token.GetAuthorization(r); got != "" {
+		t.Fatalf("query authorization must be rejected: got %q", got)
 	}
 }
 
@@ -323,18 +457,22 @@ func TestAuthorizationFromQuery(t *testing.T) {
 // 关闭时只允许内部 kick 写出，其他消息一律丢弃。
 func TestCloseSignalDropsQueuedMessagesOnRevocation(t *testing.T) {
 	setupWSTestEnv(t)
+	// 用屏障阻止 writer 消费队列，直到令牌撤销和终止踢出状态都已就绪。
 	user, header := newTestIdentity(t, 91006)
-	pair := newWSClientPair(t, header, user)
+	writeGate := make(chan struct{})
+	pair := newWSClientPairWithWriteStart(t, header, user, writeGate)
 
-	// 先塞一条敏感消息到待发队列（模拟撤销前已入队但未写出）。
-	pair.client.SendMsg(&WResponse{Event: "private-message", Data: "secret", Timestamp: 1})
-	// 再排一个内部 kick（模拟 token 失效后 read 侧投递）。
-	pair.client.SendMsg(kickResponse())
+	// writer 尚未启动；填满队列后撤销，终止 kick 仍须优先写出。
+	for i := 0; i < cap(pair.client.Send); i++ {
+		pair.client.SendMsg(&WResponse{Event: "private-message", Data: "secret", Timestamp: 1})
+	}
 
-	// 触发撤销，读循环会在最多 1 秒内发现失效并调用 kickAndClose。
+	// 撤销令牌并显式等待 read 侧设置终止踢出状态，再放行 writer。
 	if err := token.RevokeUser(context.Background(), user.App, user.Id); err != nil {
 		t.Fatal(err)
 	}
+	waitForTerminalKick(t, pair.client)
+	close(writeGate)
 
 	_ = pair.remote.SetReadDeadline(time.Now().Add(3 * time.Second))
 	var first WResponse
@@ -382,7 +520,8 @@ func TestWriterWritesKickWhenTokenInvalid(t *testing.T) {
 func TestReadRejectsMessageWhenRevokedBetweenChecks(t *testing.T) {
 	setupWSTestEnv(t)
 	user, header := newTestIdentity(t, 91008)
-	pair := newWSClientPair(t, header, user)
+	writeGate := make(chan struct{})
+	pair := newWSClientPairWithWriteStart(t, header, user, writeGate)
 
 	// 注册一个测试专用事件处理器，若被误调用则置标志。
 	var handled atomic.Bool
@@ -400,6 +539,8 @@ func TestReadRejectsMessageWhenRevokedBetweenChecks(t *testing.T) {
 	if err := pair.remote.WriteJSON(WRequest{Event: "test/read-reject"}); err != nil {
 		t.Fatal(err)
 	}
+	waitForTerminalKick(t, pair.client)
+	close(writeGate)
 
 	_ = pair.remote.SetReadDeadline(time.Now().Add(3 * time.Second))
 	var reply WResponse

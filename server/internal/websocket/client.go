@@ -24,6 +24,7 @@ import (
 	"hotgo/internal/library/token"
 	"hotgo/internal/model"
 	"runtime/debug"
+	"sync/atomic"
 )
 
 const (
@@ -58,6 +59,7 @@ type Client struct {
 	closeSignal   chan struct{}   // 关闭信号
 	done          chan struct{}   // 已关闭标记，SendMsg/读写协程据此退出
 	closeOnce     sync.Once       // 保证 close 幂等
+	terminalKick  atomic.Bool     // 令牌失效后的终止踢出状态；任何关闭路径都必须先读它
 	authToken     string          // 建连时使用的令牌，仅用于校验身份是否仍有效
 	FirstTime     uint64          // 首次连接时间
 	HeartbeatTime uint64          // 用户上次心跳时间
@@ -140,10 +142,14 @@ func kickResponse() *WResponse {
 	}
 }
 
-// kickAndClose 令牌失效时通知前端并关闭连接（供 read 侧使用）。
-// 内部 kick 消息必须在关闭前入队；write 侧会保证它被写出。
+// kickAndClose 令牌失效时先记录终止踢出状态再关闭连接（供 read 侧使用）。
+// 状态不依赖 channel 调度，也不触碰 Send 队列中的敏感消息；
+// 只有写协程会写出终止 kick，避免与业务消息并发写 socket。
 func (c *Client) kickAndClose() {
-	c.SendMsg(kickResponse())
+	if c == nil {
+		return
+	}
+	c.terminalKick.Store(true)
 	c.close()
 }
 
@@ -222,8 +228,14 @@ func (c *Client) write() {
 		}
 	}()
 	defer func() {
-		clientManager.Unregister <- c
+		c.close()
 		_ = c.Socket.Close()
+		select {
+		case clientManager.Unregister <- c:
+		default:
+			// 管理器停机或队列满时也要释放连接，不把关闭阻塞在通知队列上。
+			clientManager.EventUnregister(c)
+		}
 	}()
 
 	// writeKick 只在写协程内调用，保证 kick 真正写出后关闭；不经过 SendMsg。
@@ -233,30 +245,30 @@ func (c *Client) write() {
 	}
 
 	for {
+		// 终止踢出是最高优先级且不依赖 channel 调度；任何等待/关闭路径都先检查它。
+		if c.terminalKick.Load() {
+			writeKick()
+			return
+		}
 		select {
 		case <-c.closeSignal:
-			// 关闭时只写出内部 kick 消息，其它待发消息（含私信）一律丢弃。
-			for {
-				select {
-				case message := <-c.Send:
-					if message != nil && message.Event == "kick" {
-						c.setWriteDeadline()
-						_ = c.Socket.WriteJSON(message)
-					}
-				default:
-					return
-				}
+			if c.terminalKick.Load() {
+				writeKick()
 			}
+			return
+		case <-c.done:
+			if c.terminalKick.Load() {
+				writeKick()
+			}
+			return
 		case message, ok := <-c.Send:
 			if !ok {
-				// 发送数据错误 关闭连接
-				g.Log().Warningf(mctx, "client write message, user:%+v", c.User)
+				if c.terminalKick.Load() {
+					writeKick()
+				}
 				return
 			}
-			// 内部 kick 消息由服务端主动投递，必须写出，让前端感知下线。
-			if message.Event == "kick" {
-				c.setWriteDeadline()
-				_ = c.Socket.WriteJSON(message)
+			if message == nil {
 				continue
 			}
 			// 其余消息写出前校验令牌；失效时 writer 自己写 kick 再退出，
@@ -264,6 +276,9 @@ func (c *Client) write() {
 			if !c.tokenValid() {
 				writeKick()
 				return
+			}
+			if c.terminalKick.Load() || c.isClosed() {
+				continue
 			}
 			c.setWriteDeadline()
 			_ = c.Socket.WriteJSON(message)

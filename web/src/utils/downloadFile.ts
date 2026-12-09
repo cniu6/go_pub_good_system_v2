@@ -1,3 +1,36 @@
+/** 从下载响应头获取文件名，兼容 UTF-8 扩展字段和后端的 QueryEscape。 */
+export function getDownloadFileName(disposition: string, fallback = 'export.xlsx'): string {
+  const encoded = /filename\*\s*=\s*UTF-8''([^;]+)/i.exec(disposition);
+  const plain = /filename\s*=\s*(?:"([^"]*)"|([^;]+))/i.exec(disposition);
+  const value = encoded?.[1] || plain?.[1] || plain?.[2];
+  if (!value) return fallback;
+  let name = value.trim();
+  try {
+    name = decodeURIComponent(encoded ? name : name.replace(/\+/g, ' '));
+  } catch {
+    return fallback;
+  }
+  name = name.split(/[\\/]/).pop()?.trim() || '';
+  if (!name || name === '.' || name === '..' || /[\r\n\0]/.test(name)) return fallback;
+  return name;
+}
+
+/** 下载已鉴权取得的文件，地址栏与下载链接中不包含登录令牌。 */
+export function downloadByBlob(blob: Blob, fileName: string): void {
+  const url = URL.createObjectURL(blob);
+  const link = document.createElement('a');
+  link.href = url;
+  link.download = fileName;
+  document.body.appendChild(link);
+  try {
+    link.click();
+  } finally {
+    link.remove();
+    // 留出浏览器开始读取 Blob 的时间，再释放临时 URL。
+    setTimeout(() => URL.revokeObjectURL(url), 1000);
+  }
+}
+
 /**
  * 根据文件url获取文件名
  * @param url 文件url
