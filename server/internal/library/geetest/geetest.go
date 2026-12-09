@@ -17,12 +17,15 @@ import (
 	"encoding/json"
 	"net/http"
 	"net/url"
+	"strings"
 	"time"
 
 	"github.com/gogf/gf/v2/errors/gerror"
 )
 
 const validateURL = "https://gcaptcha4.geetest.com/validate"
+
+var verifyClient = &http.Client{Timeout: 5 * time.Second}
 
 // Params 前端极验组件回调的验证参数
 type Params struct {
@@ -58,8 +61,12 @@ func Verify(ctx context.Context, captchaId, captchaKey string, p *Params) error 
 		"sign_token":     {signToken},
 	}
 
-	client := &http.Client{Timeout: 5 * time.Second}
-	resp, err := client.PostForm(validateURL, form)
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, validateURL, strings.NewReader(form.Encode()))
+	if err != nil {
+		return gerror.Wrap(err, "创建极验服务请求失败")
+	}
+	req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+	resp, err := verifyClient.Do(req)
 	if err != nil {
 		return gerror.Wrap(err, "极验服务请求失败")
 	}

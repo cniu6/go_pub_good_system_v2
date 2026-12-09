@@ -8,6 +8,9 @@ package common
 import (
 	"context"
 	"fmt"
+	"strings"
+	"unicode/utf8"
+
 	"github.com/gogf/gf/v2/errors/gerror"
 	"github.com/gogf/gf/v2/frame/g"
 	"github.com/gogf/gf/v2/net/ghttp"
@@ -27,8 +30,6 @@ import (
 	nurl "net/url"
 	"sync"
 	"time"
-
-	"github.com/gogf/gf/v2/text/gstr"
 )
 
 type sCommonWechat struct {
@@ -163,37 +164,54 @@ func (s *sCommonWechat) GetCacheKey(typ, ak string) string {
 	return fmt.Sprintf("%v:%v", typ, ak)
 }
 
-// checkSyncRedirect 校验授权完成后的同步跳转地址，仅允许相对路径或与本站域名同源的地址
-func checkSyncRedirect(redirect, domain string) (err error) {
-	if redirect == "" {
-		err = gerror.New("同步跳转地址不能为空")
-		return
+// checkSyncRedirect 校验授权完成后的同步跳转地址，仅允许安全的相对路径或本站 HTTP(S) 地址。
+func checkSyncRedirect(redirect, domain string) error {
+	if redirect == "" || strings.TrimSpace(redirect) != redirect || !utf8.ValidString(redirect) {
+		return gerror.New("同步跳转地址格式不正确")
+	}
+	for _, r := range redirect {
+		if r < 0x20 || r == 0x7f {
+			return gerror.New("同步跳转地址不合法")
+		}
+	}
+
+	// Backslashes and encoded backslashes are normalized by browsers and can turn
+	// an apparently relative Location into a protocol-relative external URL.
+	lower := strings.ToLower(redirect)
+	if strings.ContainsAny(redirect, `\\`) || strings.Contains(lower, "%5c") {
+		return gerror.New("同步跳转地址不合法")
+	}
+	decoded, err := nurl.PathUnescape(redirect)
+	if err != nil || strings.HasPrefix(decoded, "//") || strings.HasPrefix(decoded, `\\`) {
+		return gerror.New("同步跳转地址不合法")
 	}
 
 	u, err := nurl.Parse(redirect)
 	if err != nil {
-		err = gerror.New("同步跳转地址格式不正确")
-		return
+		return gerror.New("同步跳转地址格式不正确")
+	}
+	if u.User != nil {
+		return gerror.New("同步跳转地址不合法")
 	}
 
-	// 相对路径直接放行，但禁止 //host 形式的协议相对地址
+	base, err := nurl.Parse(domain)
+	if err != nil || base.Host == "" || base.Scheme == "" {
+		return gerror.New("站点域名配置不正确")
+	}
+
+	// Relative URLs must not carry a scheme or authority. This rejects
+	// javascript:, data:, protocol-relative, and malformed authority forms.
 	if u.Host == "" {
-		if gstr.HasPrefix(redirect, "//") {
-			err = gerror.New("同步跳转地址不合法")
-			return
+		if u.Scheme != "" || strings.HasPrefix(redirect, "//") {
+			return gerror.New("同步跳转地址不合法")
 		}
 		return nil
 	}
 
-	base, err := nurl.Parse(domain)
-	if err != nil || base.Host == "" {
-		err = gerror.New("站点域名配置不正确")
-		return
-	}
-
-	if !gstr.Equal(u.Host, base.Host) {
-		err = gerror.New("同步跳转地址必须为本站地址")
-		return
+	if !strings.EqualFold(u.Scheme, base.Scheme) ||
+		(!strings.EqualFold(u.Scheme, "http") && !strings.EqualFold(u.Scheme, "https")) ||
+		!strings.EqualFold(u.Host, base.Host) {
+		return gerror.New("同步跳转地址必须为本站地址")
 	}
 	return nil
 }
