@@ -1,4 +1,3 @@
-import { TABS_ROUTES } from '@/store/mutation-types';
 import { SocketEnum } from '@/enums/socketEnum';
 import { useUserStoreWidthOut } from '@/store/modules/user';
 import { notificationStoreWidthOut } from '@/store/modules/notification';
@@ -14,11 +13,8 @@ export function registerGlobalMessage() {
   // 强制退出
   addOnMessage(SocketEnum.EventKick, function (_message: WebSocketMessage) {
     const useUserStore = useUserStoreWidthOut();
-    useUserStore.logout().then(() => {
-      // 移除标签页
-      localStorage.removeItem(TABS_ROUTES);
-      location.reload();
-    });
+    useUserStore.clearSession();
+    location.reload();
   });
 
   // 消息通知

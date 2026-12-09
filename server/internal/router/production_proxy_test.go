@@ -21,26 +21,34 @@ import (
 
 	"hotgo/api/admin/common"
 	"hotgo/internal/consts"
+	"hotgo/internal/library/cache"
 	"hotgo/internal/library/contexts"
+	"hotgo/internal/library/token"
 	"hotgo/internal/logic/middleware"
 	"hotgo/internal/model"
 	"hotgo/internal/service"
 	ws "hotgo/internal/websocket"
 )
 
-const proxyTestAuthorization = "proxy-test-session"
+// proxyTestAuthorization 在测试内由 token.Login 生成真实 JWT，再由下方 middleware 注入身份。
+var proxyTestAuthorization string
 
 type proxyTestMiddleware struct{ service.IMiddleware }
 
 func (proxyTestMiddleware) AdminRateLimitIP(r *ghttp.Request) { r.Middleware.Next() }
 
 func (m proxyTestMiddleware) WebSocketAuth(r *ghttp.Request) {
-	// 只替换测试会话的身份校验，避免依赖实际账号、数据库和 Redis；没有会话仍走原鉴权。
-	if r.GetQuery("authorization").String() != proxyTestAuthorization {
+	// 只替换测试会话的数据库身份加载，令牌真实性仍由 PeekLoginUser 校验；没有会话仍走原鉴权。
+	if r.GetQuery("authorization").String() != proxyTestAuthorization || proxyTestAuthorization == "" {
 		m.IMiddleware.WebSocketAuth(r)
 		return
 	}
-	contexts.SetUser(r.Context(), &model.Identity{Id: 1, App: consts.AppAdmin})
+	user, err := token.PeekLoginUser(r)
+	if err != nil {
+		m.IMiddleware.WebSocketAuth(r)
+		return
+	}
+	contexts.SetUser(r.Context(), user)
 	r.Middleware.Next()
 }
 
@@ -52,6 +60,10 @@ func TestProductionRoutesThroughTLSProxy(t *testing.T) {
 		page       = "<!doctype html><title>proxy test</title>"
 	)
 	adapter, err := gcfg.NewAdapterContent(fmt.Sprintf(`
+cache:
+  adapter: memory
+system:
+  isCluster: false
 router:
   admin:
     prefix: %q
@@ -68,11 +80,27 @@ jaeger:
 	}
 	cfg := g.Cfg()
 	oldAdapter, oldMiddleware := cfg.GetAdapter(), service.Middleware()
+	oldToken := token.GetConfig()
 	cfg.SetAdapter(adapter)
+	// 内存缓存 + 真实 token：WS 侧按令牌校验，测试不依赖 DB/Redis。
+	if err := cache.SetAdapter(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	token.SetConfig(&model.TokenConfig{
+		SecretKey: "router-ws-test-key", Expires: 3600,
+		AutoRefresh: false, MaxRefreshTimes: 0, RefreshInterval: 1,
+		MultiLogin: true,
+	})
+	user := &model.Identity{Id: 1, App: consts.AppAdmin}
+	proxyTestAuthorization, _, err = token.Login(context.Background(), user)
+	if err != nil {
+		t.Fatal(err)
+	}
 	mw := proxyTestMiddleware{middleware.NewMiddleware()}
 	service.RegisterMiddleware(mw)
 	t.Cleanup(func() {
 		cfg.SetAdapter(oldAdapter)
+		token.SetConfig(oldToken)
 		service.RegisterMiddleware(oldMiddleware)
 	})
 

@@ -137,19 +137,31 @@ func (manager *ClientManager) AddUsers(key string, client *Client) {
 	manager.Users[key] = append(manager.Users[key], client)
 }
 
-// DelUsers 删除用户
+// DelUsers 删除用户的单个连接；只删除匹配的连接，不波及同 uid 的其他设备。
 func (manager *ClientManager) DelUsers(client *Client) (result bool) {
+	if client == nil || client.User == nil {
+		return false
+	}
 	manager.UserLock.Lock()
 	defer manager.UserLock.Unlock()
 	key := GetUserKey(client.User.Id)
-	if clients, ok := manager.Users[key]; ok {
-		for _, value := range clients {
-			// 判断是否为相同的用户
-			if value.Addr != client.Addr {
-				return
-			}
-			delete(manager.Users, key)
+	clients, ok := manager.Users[key]
+	if !ok {
+		return false
+	}
+	remaining := clients[:0]
+	for _, value := range clients {
+		if value == client || (value != nil && client.ID != "" && value.ID == client.ID) {
 			result = true
+			continue
+		}
+		remaining = append(remaining, value)
+	}
+	if result {
+		if len(remaining) == 0 {
+			delete(manager.Users, key)
+		} else {
+			manager.Users[key] = remaining
 		}
 	}
 	return
@@ -196,13 +208,8 @@ func (manager *ClientManager) EventLogin(login *login) {
 // EventUnregister 用户断开连接事件
 func (manager *ClientManager) EventUnregister(client *Client) {
 	manager.DelClients(client)
-	// 删除用户连接
-	deleteResult := manager.DelUsers(client)
-	if !deleteResult {
-		// 不是当前连接的客户端
-		return
-	}
-
+	// 只删除当前连接；同 uid 的其他连接不受影响。
+	manager.DelUsers(client)
 	client.close()
 }
 
@@ -212,7 +219,7 @@ func (manager *ClientManager) clearTimeoutConnections() {
 	clients := clientManager.GetClients()
 	for client := range clients {
 		if client.IsHeartbeatTimeout(currentTime) {
-			_ = client.Socket.Close()
+			client.close()
 		}
 	}
 }

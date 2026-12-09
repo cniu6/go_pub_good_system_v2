@@ -183,23 +183,24 @@ export function changePassword(params, uid) {
 }
 
 /**
- * @description: 获取我的登录设备
+ * @description: 获取登录设备，memberId 为空时表示当前账号
  */
-export function getLoginSessions() {
+export function getLoginSessions(memberId?: number) {
   return http.request({
     url: ApiEnum.SiteSessionList,
     method: 'get',
+    params: memberId && memberId > 0 ? { memberId } : undefined,
   });
 }
 
 /**
- * @description: 踢出登录设备
+ * @description: 踢出登录设备，memberId 为空时表示当前账号
  */
-export function kickLoginSession(token: string) {
+export function kickLoginSession(sessionId: string, memberId?: number) {
   return http.request({
     url: ApiEnum.SiteKickSession,
     method: 'post',
-    params: { token },
+    params: { sessionId, ...(memberId && memberId > 0 ? { memberId } : {}) },
   });
 }
 

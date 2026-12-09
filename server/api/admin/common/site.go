@@ -89,9 +89,10 @@ type SitePingReq struct {
 
 type SitePingRes struct{}
 
-// LoginSessionListReq 我的登录设备
+// LoginSessionListReq 登录设备列表，需登录认证后访问，跨账号查看由业务层校验数据权限
 type LoginSessionListReq struct {
-	g.Meta `path:"/site/sessionList" method:"get" tags:"后台基础" summary:"获取我的登录设备"`
+	g.Meta `path:"/site/sessionList" method:"get" tags:"后台基础" summary:"获取登录设备"`
+	adminin.LoginSessionListInp
 }
 
 type LoginSessionListRes struct {

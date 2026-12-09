@@ -35,6 +35,7 @@ func Admin(ctx context.Context, group *ghttp.RouterGroup) {
 		)
 		group.Middleware(service.Middleware().AdminAuth)
 		group.Bind(
+			common.Session,   // 登录会话与登录模式，显式置于 AdminAuth 之后
 			common.Console,   // 控制台
 			common.Ems,       // 邮件
 			common.Sms,       // 短信

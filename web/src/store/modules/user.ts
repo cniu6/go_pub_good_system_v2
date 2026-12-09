@@ -8,6 +8,7 @@ import {
   CURRENT_LOGIN_CONFIG,
   CURRENT_USER,
   IS_LOCKSCREEN,
+  TABS_ROUTES,
 } from '@/store/mutation-types';
 import { ResultEnum } from '@/enums/httpEnum';
 import {
@@ -252,17 +253,23 @@ export const useUserStore = defineStore({
       }
       return this.info === null || this.info.openId === '';
     },
+    // 服务端已经撤销令牌时直接清理本地登录态，不再用失效凭据调用注销接口。
+    clearSession() {
+      this.setToken('');
+      this.setPermissions([]);
+      this.setUserInfo(null);
+      storage.remove(ACCESS_TOKEN);
+      storage.remove(CURRENT_USER);
+      storage.remove(CURRENT_DICT);
+      storage.remove(TABS_ROUTES);
+    },
     // 登出
     async logout() {
       try {
         const response = await logout();
         const { code } = response;
         if (code === ResultEnum.SUCCESS) {
-          this.setPermissions([]);
-          this.setUserInfo(null);
-          storage.remove(ACCESS_TOKEN);
-          storage.remove(CURRENT_USER);
-          storage.remove(CURRENT_DICT);
+          this.clearSession();
         }
         return Promise.resolve(response);
       } catch (e) {

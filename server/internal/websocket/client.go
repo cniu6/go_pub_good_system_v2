@@ -7,6 +7,10 @@ package websocket
 
 import (
 	"context"
+	"net/http"
+	"sync"
+	"time"
+
 	"github.com/gogf/gf/v2/container/garray"
 	"github.com/gogf/gf/v2/errors/gcode"
 	"github.com/gogf/gf/v2/frame/g"
@@ -17,6 +21,7 @@ import (
 	"github.com/gorilla/websocket"
 	"hotgo/internal/library/contexts"
 	"hotgo/internal/library/location"
+	"hotgo/internal/library/token"
 	"hotgo/internal/model"
 	"runtime/debug"
 )
@@ -25,6 +30,12 @@ const (
 	// 用户连接超时时间
 	heartbeatExpirationTime = 5 * 60
 )
+
+// 已登录连接空闲令牌校验周期。
+const tokenCheckInterval = time.Second
+
+// 单次令牌校验允许的最长时间；缓存后端异常时不能让读写协程无限阻塞。
+const tokenCheckTimeout = 2 * time.Second
 
 // 用户登录
 type login struct {
@@ -43,8 +54,11 @@ type Client struct {
 	ID            string          // 连接唯一标识
 	Socket        *websocket.Conn // 用户连接
 	Send          chan *WResponse // 待发送的数据
-	SendClose     bool            // 发送是否关闭
+	SendClose     bool            // 兼容旧字段；生产同步一律使用 done/closeOnce，不读写此字段
 	closeSignal   chan struct{}   // 关闭信号
+	done          chan struct{}   // 已关闭标记，SendMsg/读写协程据此退出
+	closeOnce     sync.Once       // 保证 close 幂等
+	authToken     string          // 建连时使用的令牌，仅用于校验身份是否仍有效
 	FirstTime     uint64          // 首次连接时间
 	HeartbeatTime uint64          // 用户上次心跳时间
 	Tags          garray.StrArray // 标签
@@ -63,6 +77,8 @@ func NewClient(r *ghttp.Request, socket *websocket.Conn, firstTime uint64) (clie
 		Send:          make(chan *WResponse, 100),
 		SendClose:     false,
 		closeSignal:   make(chan struct{}, 1),
+		done:          make(chan struct{}),
+		authToken:     token.GetAuthorization(r),
 		FirstTime:     firstTime,
 		HeartbeatTime: firstTime,
 		User:          contexts.GetUser(r.Context()),
@@ -70,6 +86,73 @@ func NewClient(r *ghttp.Request, socket *websocket.Conn, firstTime uint64) (clie
 		UserAgent:     r.UserAgent(),
 	}
 	return
+}
+
+// isClosed 判断是否已关闭；仅依赖 done channel，不使用裸 bool。
+func (c *Client) isClosed() bool {
+	if c == nil || c.done == nil {
+		return false
+	}
+	select {
+	case <-c.done:
+		return true
+	default:
+		return false
+	}
+}
+
+// tokenValid 逐条读写前校验建连令牌是否仍然有效，不续期。
+// 缓存读取、令牌撤销、世代不匹配等任何异常都按失效处理（fail closed）。
+func (c *Client) tokenValid() bool {
+	if c == nil || c.authToken == "" {
+		return false
+	}
+
+	// 仅构造一个不含请求体的局部 request，避免持有完整 HTTP 请求及其大 Body。
+	req, err := http.NewRequest(http.MethodGet, "http://websocket.local/", nil)
+	if err != nil {
+		return false
+	}
+	req.Header.Set("Authorization", c.authToken)
+	r := &ghttp.Request{Request: req}
+
+	// 缓存后端（如 Redis）暂时不可用时必须快速失败并关闭连接，不能无限阻塞。
+	ctx, cancel := context.WithTimeout(req.Context(), tokenCheckTimeout)
+	defer cancel()
+	r.SetCtx(ctx)
+
+	user, err := token.PeekLoginUser(r)
+	if err != nil || user == nil {
+		return false
+	}
+	if c.User != nil && (user.Id != c.User.Id || user.App != c.User.App) {
+		return false
+	}
+	return true
+}
+
+// kickResponse 构造内部踢出消息。
+func kickResponse() *WResponse {
+	return &WResponse{
+		Event:     "kick",
+		Code:      gcode.CodeOK.Code(),
+		Timestamp: gtime.Now().Unix(),
+	}
+}
+
+// kickAndClose 令牌失效时通知前端并关闭连接（供 read 侧使用）。
+// 内部 kick 消息必须在关闭前入队；write 侧会保证它被写出。
+func (c *Client) kickAndClose() {
+	c.SendMsg(kickResponse())
+	c.close()
+}
+
+// setWriteDeadline 统一设置写超时，避免 WriteJSON 在客户端不读时无限阻塞。
+func (c *Client) setWriteDeadline() {
+	if c == nil || c.Socket == nil {
+		return
+	}
+	_ = c.Socket.SetWriteDeadline(time.Now().Add(5 * time.Second))
 }
 
 // 读取客户端数据
@@ -82,13 +165,52 @@ func (c *Client) read() {
 
 	defer c.close()
 
+	// 读协程只负责从 socket 取帧；主循环按 1 秒周期检查空闲连接，
+	// 并在处理每条消息前紧邻校验令牌，避免长时间阻塞在 ReadMessage 上。
+	type readResult struct {
+		message []byte
+		err     error
+	}
+	results := make(chan readResult, 1)
+	go func() {
+		for {
+			_, message, err := c.Socket.ReadMessage()
+			select {
+			case results <- readResult{message: message, err: err}:
+			case <-c.done:
+				return
+			}
+			if err != nil {
+				return
+			}
+		}
+	}()
+
+	ticker := time.NewTicker(tokenCheckInterval)
+	defer ticker.Stop()
+
 	for {
-		_, message, err := c.Socket.ReadMessage()
-		if err != nil {
+		if !c.tokenValid() {
+			c.kickAndClose()
 			return
 		}
-		// 处理消息
-		handlerMsg(c, message)
+
+		select {
+		case <-c.done:
+			return
+		case result := <-results:
+			if result.err != nil {
+				return
+			}
+			// 消息到达后再校验一次，避免循环顶部校验通过后令牌在 1 秒内被撤销。
+			if !c.tokenValid() {
+				c.kickAndClose()
+				return
+			}
+			handlerMsg(c, result.message)
+		case <-ticker.C:
+			// 下一个循环顶部会再次校验令牌，覆盖空闲连接。
+		}
 	}
 }
 
@@ -103,25 +225,55 @@ func (c *Client) write() {
 		clientManager.Unregister <- c
 		_ = c.Socket.Close()
 	}()
+
+	// writeKick 只在写协程内调用，保证 kick 真正写出后关闭；不经过 SendMsg。
+	writeKick := func() {
+		c.setWriteDeadline()
+		_ = c.Socket.WriteJSON(kickResponse())
+	}
+
 	for {
 		select {
 		case <-c.closeSignal:
-			g.Log().Infof(mctx, "websocket client quit, user:%+v", c.User)
-			return
+			// 关闭时只写出内部 kick 消息，其它待发消息（含私信）一律丢弃。
+			for {
+				select {
+				case message := <-c.Send:
+					if message != nil && message.Event == "kick" {
+						c.setWriteDeadline()
+						_ = c.Socket.WriteJSON(message)
+					}
+				default:
+					return
+				}
+			}
 		case message, ok := <-c.Send:
 			if !ok {
 				// 发送数据错误 关闭连接
 				g.Log().Warningf(mctx, "client write message, user:%+v", c.User)
 				return
 			}
+			// 内部 kick 消息由服务端主动投递，必须写出，让前端感知下线。
+			if message.Event == "kick" {
+				c.setWriteDeadline()
+				_ = c.Socket.WriteJSON(message)
+				continue
+			}
+			// 其余消息写出前校验令牌；失效时 writer 自己写 kick 再退出，
+			// 不通过 kickAndClose（否则 message 被丢弃且 kick 未必能写出）。
+			if !c.tokenValid() {
+				writeKick()
+				return
+			}
+			c.setWriteDeadline()
 			_ = c.Socket.WriteJSON(message)
 		}
 	}
 }
 
-// SendMsg 发送数据
+// SendMsg 发送数据；写协程退出或队列满时立即丢弃，避免阻塞 manager 主循环。
 func (c *Client) SendMsg(msg *WResponse) {
-	if c == nil || c.SendClose {
+	if c == nil || msg == nil {
 		return
 	}
 	defer func() {
@@ -129,7 +281,15 @@ func (c *Client) SendMsg(msg *WResponse) {
 			g.Log().Infof(mctx, "SendMsg err:%+v, stack:%+v", r, string(debug.Stack()))
 		}
 	}()
-	c.Send <- msg
+	if c.Send == nil || c.isClosed() {
+		return
+	}
+	select {
+	case c.Send <- msg:
+	case <-c.done:
+	default:
+		g.Log().Warningf(mctx, "websocket client %s send queue full, drop event:%s", c.ID, msg.Event)
+	}
 }
 
 // Context is alias for function GetCtx.
@@ -155,16 +315,33 @@ func (c *Client) IsHeartbeatTimeout(currentTime uint64) (timeout bool) {
 
 // 关闭客户端
 func (c *Client) close() {
-	if c.SendClose {
+	if c == nil {
 		return
 	}
-	c.SendClose = true
-	c.closeSignal <- struct{}{}
+	c.closeOnce.Do(func() {
+		// 兼容字段：仅供外部只读展示，生产逻辑不依赖它。
+		c.SendClose = true
+		if c.done != nil {
+			close(c.done)
+		}
+		if c.closeSignal != nil {
+			select {
+			case c.closeSignal <- struct{}{}:
+			default:
+			}
+		}
+		if c.Socket != nil {
+			// 解除阻塞中的 ReadMessage；socket 由写协程最终关闭。
+			_ = c.Socket.SetReadDeadline(time.Now())
+		}
+	})
 }
 
 // Close 关闭指定客户端连接
 func Close(client *Client) {
-	client.close()
+	if client != nil {
+		client.close()
+	}
 }
 
 // SendSuccess 发送成功消息

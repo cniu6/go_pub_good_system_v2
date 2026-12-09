@@ -220,6 +220,13 @@
       :formParams="formParams"
     />
 
+    <Sessions
+      @update-show-modal="updateSessionShowModal"
+      :showModal="showSessionModal"
+      :memberId="sessionMemberId"
+      :memberName="sessionMemberName"
+    />
+
     <n-modal v-model:show="showQrModal" :show-icon="false" preset="dialog" title="邀请注册二维码">
       <n-form class="py-4">
         <div class="text-center">
@@ -251,6 +258,7 @@
   import QrcodeVue from 'qrcode.vue';
   import AddBalance from './addBalance.vue';
   import AddIntegral from './addIntegral.vue';
+  import Sessions from './sessions.vue';
   import {
     addNewState,
     addState,
@@ -286,6 +294,9 @@
   const userStore = useUserStore();
   const showIntegralModal = ref(false);
   const showBalanceModal = ref(false);
+  const showSessionModal = ref(false);
+  const sessionMemberId = ref(0);
+  const sessionMemberName = ref('');
   const message = useMessage();
   const actionRef = ref();
   const dialog = useDialog();
@@ -351,6 +362,9 @@
             }
             return handleInviteQR(record.inviteCode);
           }
+          if (key === 103) {
+            return handleSessions(record);
+          }
         },
       });
     },
@@ -369,6 +383,11 @@
       {
         label: '重置密码',
         key: 0,
+      },
+      {
+        label: '登录设备',
+        key: 103,
+        auth: ['/member/edit'],
       },
       {
         label: '变更余额',
@@ -430,6 +449,16 @@
   function handleEdit(record: Recordable) {
     showModal.value = true;
     formParams.value = cloneDeep(record);
+  }
+
+  function updateSessionShowModal(value) {
+    showSessionModal.value = value;
+  }
+
+  function handleSessions(record: Recordable) {
+    sessionMemberId.value = Number(record.id);
+    sessionMemberName.value = record.realName || record.username || '';
+    showSessionModal.value = true;
   }
 
   function handleResetPwd(record: Recordable) {

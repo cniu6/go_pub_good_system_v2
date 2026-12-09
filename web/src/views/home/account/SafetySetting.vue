@@ -36,19 +36,19 @@
         </n-list-item>
         <n-list-item>
           <template #suffix>
-            <n-button type="primary" text :loading="sessionLoading" @click="loadSessions">刷新</n-button>
+            <n-button type="primary" text :loading="sessionLoading" @click="loadSessions">
+              刷新
+            </n-button>
           </template>
           <n-thing title="登录设备">
             <template #description>
               <span class="text-gray-400">查看当前账号的在线设备，可踢出非本人设备</span>
               <n-space vertical class="mt-3">
                 <n-empty v-if="sessions.length === 0" description="暂无其他在线设备" />
-                <n-card v-for="item in sessions" :key="item.token" size="small">
+                <n-card v-for="item in sessions" :key="item.sessionId" size="small">
                   <n-space justify="space-between" align="center">
                     <n-space vertical :size="2">
-                      <n-text>
-                        {{ item.ip }} {{ item.current ? '（当前设备）' : '' }}
-                      </n-text>
+                      <n-text>{{ item.ip }} {{ item.current ? '（当前设备）' : '' }}</n-text>
                       <n-text depth="3">{{ describeAgent(item.userAgent) }}</n-text>
                       <n-text depth="3">登录时间：{{ formatTime(item.loginAt) }}</n-text>
                     </n-space>
@@ -56,8 +56,8 @@
                       v-if="!item.current"
                       type="error"
                       text
-                      :loading="kickingToken === item.token"
-                      @click="kickSession(item.token)"
+                      :loading="kickingToken === item.sessionId"
+                      @click="kickSession(item.sessionId)"
                       >踢出</n-button
                     >
                   </n-space>
@@ -202,12 +202,11 @@
     getLoginSessions,
     kickLoginSession,
   } from '@/api/system/user';
-  import { TABS_ROUTES } from '@/store/mutation-types';
   import { useUserStore } from '@/store/modules/user';
   import { onMounted } from 'vue';
 
   interface LoginSessionItem {
-    token: string;
+    sessionId: string;
     loginAt: string;
     expireAt: string;
     ip: string;
@@ -229,10 +228,10 @@
     }
   }
 
-  async function kickSession(token: string) {
-    kickingToken.value = token;
+  async function kickSession(sessionId: string) {
+    kickingToken.value = sessionId;
     try {
-      await kickLoginSession(token);
+      await kickLoginSession(sessionId);
       message.success('已踢出该设备');
       await loadSessions();
     } finally {
@@ -285,21 +284,14 @@
           newPassword: formValue.value.newPassword,
         })
           .then((_res) => {
-            message.success('更新成功');
-
-            userStore.logout().then(() => {
-              message.success('成功注销登录');
-              // 移除标签页
-              localStorage.removeItem(TABS_ROUTES);
-              router
-                .replace({
-                  name: 'Login',
-                  query: {
-                    redirect: route.fullPath,
-                  },
-                })
-                .finally(() => location.reload());
-            });
+            message.success('密码已更新，请重新登录');
+            userStore.clearSession();
+            router
+              .replace({
+                name: 'Login',
+                query: { redirect: route.fullPath },
+              })
+              .finally(() => location.reload());
           })
           .finally(() => {
             showModal.value = false;

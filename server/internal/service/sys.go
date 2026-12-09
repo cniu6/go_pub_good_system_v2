@@ -10,6 +10,7 @@ import (
 	"hotgo/internal/library/hgorm/handler"
 	"hotgo/internal/model"
 	"hotgo/internal/model/entity"
+	"hotgo/internal/model/input/adminin"
 	"hotgo/internal/model/input/sysin"
 	"hotgo/utility/tree"
 
@@ -401,6 +402,14 @@ type (
 		// VerifyCode 效验验证码
 		VerifyCode(ctx context.Context, in *sysin.VerifyCodeInp) (err error)
 	}
+	ISysLoginSession interface {
+		// List 获取登录设备列表，跨账号访问由业务层校验权限与数据范围
+		List(ctx context.Context, in *adminin.LoginSessionListInp) (list []*adminin.LoginSessionModel, err error)
+		// Kick 踢出登录设备，跨账号操作由业务层校验权限与数据范围
+		Kick(ctx context.Context, in *adminin.KickSessionInp) (err error)
+		// UpdateLoginMode 切换单端/多端登录，仅超级管理员可用
+		UpdateLoginMode(ctx context.Context, in *adminin.UpdateLoginModeInp) (err error)
+	}
 	ISysTestCategory interface {
 		// Model 测试分类ORM模型
 		Model(ctx context.Context, option ...*handler.Option) *gdb.Model
@@ -437,6 +446,7 @@ var (
 	localSysGenCodes       ISysGenCodes
 	localSysLog            ISysLog
 	localSysLoginLog       ISysLoginLog
+	localSysLoginSession   ISysLoginSession
 	localSysNormalTreeDemo ISysNormalTreeDemo
 	localSysOptionTreeDemo ISysOptionTreeDemo
 	localSysProvinces      ISysProvinces
@@ -609,6 +619,17 @@ func SysLoginLog() ISysLoginLog {
 
 func RegisterSysLoginLog(i ISysLoginLog) {
 	localSysLoginLog = i
+}
+
+func SysLoginSession() ISysLoginSession {
+	if localSysLoginSession == nil {
+		panic("implement not found for interface ISysLoginSession, forgot register?")
+	}
+	return localSysLoginSession
+}
+
+func RegisterSysLoginSession(i ISysLoginSession) {
+	localSysLoginSession = i
 }
 
 func SysNormalTreeDemo() ISysNormalTreeDemo {

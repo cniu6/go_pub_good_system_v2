@@ -145,11 +145,38 @@
   import { getDeptOption } from '@/api/org/dept';
   import { getRoleOption } from '@/api/system/role';
   import { getPostOption } from '@/api/org/post';
+  import { storage } from '@/utils/Storage';
+  import { ACCESS_TOKEN, CURRENT_DICT, CURRENT_USER, TABS_ROUTES } from '@/store/mutation-types';
 
   const message = useMessage();
   const formRef: any = ref(null);
   const group = ref('login');
   const show = ref(false);
+  const originalMode = ref(1);
+
+  function normalizeLoginMode(value: unknown) {
+    if (
+      value === true ||
+      value === 1 ||
+      value === '1' ||
+      value === 'true' ||
+      value === 'True' ||
+      value === 'TRUE'
+    ) {
+      return 1;
+    }
+    if (
+      value === false ||
+      value === 2 ||
+      value === '2' ||
+      value === 'false' ||
+      value === 'False' ||
+      value === 'FALSE'
+    ) {
+      return 2;
+    }
+    return 1;
+  }
 
   const formValue = ref({
     loginRegisterSwitch: 1,
@@ -200,9 +227,9 @@
   function treeDataToCompressed(source) {
     for (const i in source) {
       options.value.roleTabs.push(source[i]);
-      source[i].children && source[i].children.length > 0
-        ? treeDataToCompressed(source[i].children)
-        : ''; // 子级递归
+      if (source[i].children && source[i].children.length > 0) {
+        treeDataToCompressed(source[i].children);
+      } // 子级递归
     }
 
     return options.value.roleTabs;
@@ -219,8 +246,20 @@
           message.error('验证码方式为极验时，必须填写极验验证ID和密钥，否则将无法登录');
           return;
         }
+        const modeChanged =
+          normalizeLoginMode(formValue.value.loginMultiLogin) !== originalMode.value;
         updateConfig({ group: group.value, list: formValue.value })
           .then((_res) => {
+            if (modeChanged) {
+              message.success('更新成功，登录模式已变更，所有账号需要重新登录');
+              // 旧令牌已被服务端撤销，不再调用 logout；直接清理本地态并回到登录页。
+              storage.remove(ACCESS_TOKEN);
+              storage.remove(CURRENT_USER);
+              storage.remove(CURRENT_DICT);
+              storage.remove(TABS_ROUTES);
+              setTimeout(() => location.reload(), 800);
+              return;
+            }
             message.success('更新成功');
             load();
           })
@@ -238,6 +277,7 @@
     getConfig({ group: group.value })
       .then((res) => {
         formValue.value = res.list;
+        originalMode.value = normalizeLoginMode(res.list?.loginMultiLogin);
       })
       .finally(() => {
         show.value = false;

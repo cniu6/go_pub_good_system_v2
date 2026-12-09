@@ -81,9 +81,16 @@ type MemberLoginStatModel struct {
 	LastLoginIp string      `json:"lastLoginIp" dc:"最后登录IP"`
 }
 
+// LoginSessionListInp 登录设备列表
+type LoginSessionListInp struct {
+	MemberId int64 `json:"memberId" dc:"目标用户ID，留空表示当前用户"`
+	// Authorization 由控制器从请求注入，仅用于识别当前会话，不参与序列化。
+	Authorization string `json:"-" dc:"当前登录令牌"`
+}
+
 // LoginSessionModel 登录设备
 type LoginSessionModel struct {
-	Token     string      `json:"token"     dc:"会话令牌"`
+	SessionId string      `json:"sessionId" dc:"会话标识"`
 	LoginAt   *gtime.Time `json:"loginAt"   dc:"登录时间"`
 	ExpireAt  *gtime.Time `json:"expireAt"  dc:"过期时间"`
 	Ip        string      `json:"ip"        dc:"登录IP"`
@@ -93,8 +100,10 @@ type LoginSessionModel struct {
 
 // KickSessionInp 踢出登录设备
 type KickSessionInp struct {
-	Token    string `json:"token" v:"required#会话令牌不能为空" dc:"会话令牌"`
-	MemberId int64  `json:"memberId" dc:"目标用户ID，留空表示当前用户"`
+	SessionId string `json:"sessionId" v:"required#会话标识不能为空" dc:"会话标识"`
+	MemberId  int64  `json:"memberId" dc:"目标用户ID，留空表示当前用户"`
+	// Authorization 由控制器从请求注入，仅用于识别当前会话，不参与序列化。
+	Authorization string `json:"-" dc:"当前登录令牌"`
 }
 
 // UpdateLoginModeInp 更新登录模式

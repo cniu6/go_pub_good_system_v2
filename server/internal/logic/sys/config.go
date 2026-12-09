@@ -7,10 +7,16 @@ package sys
 
 import (
 	"context"
+	"database/sql"
+	"encoding/json"
+	"errors"
 	"fmt"
+	"strconv"
+
 	"hotgo/internal/consts"
 	"hotgo/internal/dao"
 	"hotgo/internal/global"
+	"hotgo/internal/library/contexts"
 	"hotgo/internal/library/payment"
 	"hotgo/internal/library/sms"
 	"hotgo/internal/library/storager"
@@ -188,85 +194,206 @@ func (s *sSysConfig) GetLoadGenerate(ctx context.Context) (conf *model.GenerateC
 	return
 }
 
+const loginMultiLoginKey = "loginMultiLogin"
+
+// loginModeFromBool 把专用接口的布尔入参转换为数据库存值：1=多端，2=单端。
+func loginModeFromBool(multiLogin bool) int {
+	if multiLogin {
+		return 1
+	}
+	return 2
+}
+
+// normalizeLoginMode 统一解析 generic /config/update 传来的登录模式，只接受 1/2 或明确布尔值。
+func normalizeLoginMode(value interface{}) (int, error) {
+	switch v := value.(type) {
+	case bool:
+		return loginModeFromBool(v), nil
+	case int:
+		if v == 1 || v == 2 {
+			return v, nil
+		}
+	case int64:
+		if v == 1 || v == 2 {
+			return int(v), nil
+		}
+	case float64:
+		// HTTP JSON 数字默认解析为 float64，仅接受精确的 1/2。
+		if v == 1 || v == 2 {
+			return int(v), nil
+		}
+	case json.Number:
+		n, err := strconv.ParseInt(v.String(), 10, 64)
+		if err == nil && (n == 1 || n == 2) {
+			return int(n), nil
+		}
+	case string:
+		switch v {
+		case "1", "true", "True", "TRUE":
+			return 1, nil
+		case "2", "false", "False", "FALSE":
+			return 2, nil
+		}
+	}
+	return 0, gerror.New("登录模式只能是 1（多端）或 2（单端）")
+}
+
+// loginModeDefault 读取 YAML 中的兜底登录模式，老库缺行时按此运行。
+func loginModeDefault(ctx context.Context) int {
+	return loginModeFromBool(g.Cfg().MustGet(ctx, "token.multiLogin", true).Bool())
+}
+
+// isMissingLoginModeValue gdb.Value 无行时可能返回 nil/空 Var 且 err 为 nil，不能只看 ErrNoRows。
+func isMissingLoginModeValue(err error, value gdb.Value) bool {
+	if errors.Is(err, sql.ErrNoRows) {
+		return true
+	}
+	return err == nil && (value == nil || value.IsNil())
+}
+
+// loginModeNeedsRevoke 只有模式真正变化才需要撤销全部旧令牌。
+func loginModeNeedsRevoke(target, current int) bool {
+	return target != current
+}
+
+// canChangeLoginMode 只有超级管理员可以真正改变登录模式。
+func canChangeLoginMode(ctx context.Context) bool {
+	operatorId := contexts.GetUserId(ctx)
+	return operatorId > 0 && service.AdminMember().VerifySuperId(ctx, operatorId)
+}
+
 // GetLoadToken 获取本地token配置。
-// 单端/多端登录优先读取数据库中的 login 分组配置，未配置时回退到配置文件。
+// 单端/多端登录优先读取数据库中的 login 分组配置；缺行回退配置文件，但数据库错误必须返回。
 func (s *sSysConfig) GetLoadToken(ctx context.Context) (conf *model.TokenConfig, err error) {
 	err = g.Cfg().MustGet(ctx, "token").Scan(&conf)
 	if err != nil || conf == nil {
 		return
 	}
+	cols := dao.SysConfig.Columns()
 	value, err := dao.SysConfig.Ctx(ctx).
-		Fields(dao.SysConfig.Columns().Value).
-		Where(dao.SysConfig.Columns().Key, "loginMultiLogin").
+		Fields(cols.Value).
+		Where(cols.Key, loginMultiLoginKey).
+		Where(cols.Group, "login").
 		Value()
+	if err != nil && !errors.Is(err, sql.ErrNoRows) {
+		return nil, gerror.Wrap(err, "读取登录模式配置失败")
+	}
+	if isMissingLoginModeValue(err, value) {
+		return conf, nil
+	}
+	mode, err := normalizeLoginMode(value.String())
 	if err != nil {
-		// 老库没有该配置行时按配置文件默认值运行
-		return conf, nil
+		return nil, err
 	}
-	if value.IsEmpty() {
-		return conf, nil
-	}
-	conf.MultiLogin = value.Int() == 1
+	conf.MultiLogin = mode == 1
 	return
 }
 
-// UpdateLoginMode 切换单端/多端登录，写入数据库配置并立即生效。
-// 配置文件中的 token.multiLogin 作为兜底默认值，数据库配置优先。
-func (s *sSysConfig) UpdateLoginMode(ctx context.Context, multiLogin bool) (err error) {
-	value := "2"
-	if multiLogin {
-		value = "1"
-	}
+// saveLoginMode 在事务内写入登录模式；缺行时自动补一条完整配置。
+// 返回 changed 表示模式是否真的发生变化，只有变化时才需要撤销全部旧令牌。
+func (s *sSysConfig) saveLoginMode(ctx context.Context, target int) (changed bool, err error) {
 	cols := dao.SysConfig.Columns()
-	result, err := dao.SysConfig.Ctx(ctx).
-		Where(cols.Key, "loginMultiLogin").
+	value, err := dao.SysConfig.Ctx(ctx).
+		Fields(cols.Value).
+		Where(cols.Key, loginMultiLoginKey).
 		Where(cols.Group, "login").
-		Data(g.Map{cols.Value: value, cols.UpdatedAt: gtime.Now()}).
-		Update()
-	if err != nil {
-		return gerror.Wrap(err, "保存登录模式失败")
+		Value()
+	if err != nil && !errors.Is(err, sql.ErrNoRows) {
+		return false, gerror.Wrap(err, "读取原登录模式失败")
 	}
-	affected, err := result.RowsAffected()
+	missing := isMissingLoginModeValue(err, value)
+
+	current := loginModeDefault(ctx)
+	if !missing {
+		current, err = normalizeLoginMode(value.String())
+		if err != nil {
+			return false, err
+		}
+	}
+	changed = loginModeNeedsRevoke(target, current)
+	if changed && !canChangeLoginMode(ctx) {
+		return false, gerror.New("只有超级管理员可以修改登录模式")
+	}
+
+	if missing {
+		// default_value 必填；时间字段交给 ORM/数据库默认值，不在业务层手写。
+		_, err = dao.SysConfig.Ctx(ctx).Data(g.Map{
+			cols.Group:        "login",
+			cols.Name:         "多端登录开关",
+			cols.Type:         consts.ConfigTypeInt,
+			cols.Key:          loginMultiLoginKey,
+			cols.Value:        strconv.Itoa(target),
+			cols.DefaultValue: strconv.Itoa(loginModeDefault(ctx)),
+			cols.Status:       consts.StatusEnabled,
+		}).Insert()
+		if err != nil {
+			return false, gerror.Wrap(err, "创建登录模式配置失败")
+		}
+		return
+	}
+	if !changed {
+		return
+	}
+	if _, err = dao.SysConfig.Ctx(ctx).
+		Where(cols.Key, loginMultiLoginKey).
+		Where(cols.Group, "login").
+		Data(g.Map{cols.Value: strconv.Itoa(target)}).
+		Update(); err != nil {
+		return false, gerror.Wrap(err, "保存登录模式失败")
+	}
+	return
+}
+
+// tokenConfigForMode 按 YAML 基线生成本次要发布的令牌策略，只用目标模式覆盖数据库值。
+func tokenConfigForMode(ctx context.Context, target int) (*model.TokenConfig, error) {
+	cfg := new(model.TokenConfig)
+	if err := g.Cfg().MustGet(ctx, "token").Scan(cfg); err != nil {
+		return nil, err
+	}
+	cfg.MultiLogin = target == 1
+	return cfg, nil
+}
+
+// revokeIfModeChanged 模式真正变化时撤销全部旧令牌。放在事务内，失败即回滚整组写入。
+func revokeIfModeChanged(ctx context.Context, changed bool) error {
+	if !changed {
+		return nil
+	}
+	if err := token.RevokeAll(ctx, consts.AppAdmin); err != nil {
+		return gerror.Wrap(err, "切换登录模式后清理旧会话失败")
+	}
+	return nil
+}
+
+// publishLoginMode 仅在事务提交成功后发布新策略与集群同步。
+func (s *sSysConfig) publishLoginMode(ctx context.Context, cfg *model.TokenConfig, changed bool) {
+	token.SetConfig(cfg)
+	if changed {
+		global.PublishClusterSync(ctx, consts.ClusterSyncSysconfig, nil)
+	}
+}
+
+// UpdateLoginMode 专用接口：切换单端/多端登录，写入数据库并立即生效。
+func (s *sSysConfig) UpdateLoginMode(ctx context.Context, multiLogin bool) (err error) {
+	target := loginModeFromBool(multiLogin)
+	// 策略快照先构建，解析失败时不会写入数据库或撤销令牌。
+	cfg, err := tokenConfigForMode(ctx, target)
 	if err != nil {
 		return err
 	}
-	if affected == 0 {
-		// 老库没有该配置项时补一条，避免升级后无法切换
-		exist, err := dao.SysConfig.Ctx(ctx).
-			Where(cols.Key, "loginMultiLogin").
-			Where(cols.Group, "login").
-			Count()
+	var changed bool
+	err = dao.SysConfig.Transaction(ctx, func(ctx context.Context, _ gdb.TX) (err error) {
+		changed, err = s.saveLoginMode(ctx, target)
 		if err != nil {
-			return err
+			return
 		}
-		if exist == 0 {
-			if _, err = dao.SysConfig.Ctx(ctx).Data(g.Map{
-				cols.Group:     "login",
-				cols.Name:      "多端登录开关",
-				cols.Type:      "int",
-				cols.Key:       "loginMultiLogin",
-				cols.Value:     value,
-				cols.IsDefault: 1,
-				cols.Status:    1,
-				cols.CreatedAt: gtime.Now(),
-				cols.UpdatedAt: gtime.Now(),
-			}).Insert(); err != nil {
-				return gerror.Wrap(err, "创建登录模式配置失败")
-			}
-		}
-	}
-
-	// 立即刷新内存中的令牌配置，无需重启服务
-	cfg, err := s.GetLoadToken(ctx)
+		return revokeIfModeChanged(ctx, changed)
+	})
 	if err != nil {
 		return
 	}
-	cfg.MultiLogin = multiLogin
-	token.SetConfig(cfg)
-
-	// 集群部署时通知其他实例同步新配置
-	global.PublishClusterSync(ctx, consts.ClusterSyncSysconfig, nil)
-	return
+	s.publishLoginMode(ctx, cfg, changed)
+	return nil
 }
 
 // GetLoadLog 获取本地日志配置
@@ -306,6 +433,15 @@ func (s *sSysConfig) GetConfigByGroup(ctx context.Context, in *sysin.GetConfigIn
 			res.List[v.Key] = val
 		}
 	}
+	// 老库缺行时也要给前端有效默认值，与 GetLoadToken 的 YAML 回退保持一致。
+	if in.Group == "login" {
+		if res.List == nil {
+			res.List = make(g.Map)
+		}
+		if _, ok := res.List[loginMultiLoginKey]; !ok {
+			res.List[loginMultiLoginKey] = loginModeDefault(ctx)
+		}
+	}
 
 	res.List = simple.FilterMaskDemo(ctx, res.List)
 	return
@@ -335,8 +471,34 @@ func (s *sSysConfig) UpdateConfigByGroup(ctx context.Context, in *sysin.UpdateCo
 		return
 	}
 
-	err = dao.SysConfig.Transaction(ctx, func(ctx context.Context, tx gdb.TX) (err error) {
+	// 登录模式走专用安全链；只在 login 分组提交且确实携带该键时处理。
+	var loginModeTarget int
+	var hasLoginMode bool
+	if in.Group == "login" {
+		if raw, ok := in.List[loginMultiLoginKey]; ok {
+			loginModeTarget, err = normalizeLoginMode(raw)
+			if err != nil {
+				return
+			}
+			hasLoginMode = true
+		}
+	}
+
+	// 策略快照在事务前构建，避免提交后才发现配置无法解析。
+	var modeCfg *model.TokenConfig
+	if hasLoginMode {
+		modeCfg, err = tokenConfigForMode(ctx, loginModeTarget)
+		if err != nil {
+			return
+		}
+	}
+
+	var modeChanged bool
+	err = dao.SysConfig.Transaction(ctx, func(ctx context.Context, _ gdb.TX) (err error) {
 		for k, v := range in.List {
+			if k == loginMultiLoginKey && hasLoginMode {
+				continue
+			}
 			row := s.getConfigByKey(k, models)
 			// 新增
 			if row == nil {
@@ -350,6 +512,14 @@ func (s *sSysConfig) UpdateConfigByGroup(ctx context.Context, in *sysin.UpdateCo
 				return
 			}
 		}
+		if hasLoginMode {
+			modeChanged, err = s.saveLoginMode(ctx, loginModeTarget)
+			if err != nil {
+				return
+			}
+			// 撤销失败直接回滚整个 login 组，避免其它字段半保存。
+			return revokeIfModeChanged(ctx, modeChanged)
+		}
 		return s.syncUpdate(ctx, in)
 	})
 
@@ -357,7 +527,12 @@ func (s *sSysConfig) UpdateConfigByGroup(ctx context.Context, in *sysin.UpdateCo
 		return
 	}
 
-	global.PublishClusterSync(ctx, consts.ClusterSyncSysconfig, nil)
+	// 事务提交成功后才发布新策略；同模式重复保存不撤销令牌。
+	if hasLoginMode {
+		s.publishLoginMode(ctx, modeCfg, modeChanged)
+	} else {
+		global.PublishClusterSync(ctx, consts.ClusterSyncSysconfig, nil)
+	}
 	return
 }
 
