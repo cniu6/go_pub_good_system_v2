@@ -12,11 +12,19 @@ import (
 	"hotgo/internal/library/hgorm"
 	"hotgo/internal/library/hgorm/handler"
 	"hotgo/internal/model/input/form"
+	"os"
 	"testing"
 )
 
 type SorterInput struct {
 	form.Sorters
+}
+
+func TestMain(m *testing.M) {
+	if os.Getenv("HOTGO_DB_INTEGRATION") != "1" {
+		return
+	}
+	os.Exit(m.Run())
 }
 
 // TestSorterDefault 默认排序

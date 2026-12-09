@@ -3,19 +3,29 @@
 // @Copyright  Copyright (c) 2023 HotGo CLI
 // @Author  Ms <133814250@qq.com>
 // @License  https://github.com/bufanyun/hotgo/blob/master/LICENSE
-//
 package casbin
 
 import (
 	"context"
 	"net/http"
+	"os"
 	"testing"
+
+	"github.com/gogf/gf/v2/frame/g"
 )
 
 // TestNew description
 func TestNew(t *testing.T) {
+	if os.Getenv("HOTGO_CASBIN_INTEGRATION") != "1" {
+		t.Skip("set HOTGO_CASBIN_INTEGRATION=1 to run database-backed Casbin tests")
+	}
+	ctx := context.Background()
+	link, err := g.Cfg().Get(ctx, "database.default.link")
+	if err != nil || link == nil || link.IsEmpty() {
+		t.Skip("requires database.default.link and a writable Casbin policy table")
+	}
 
-	InitEnforcer(context.TODO())
+	InitEnforcer(ctx)
 
 	user := "admin"
 	path := "/"

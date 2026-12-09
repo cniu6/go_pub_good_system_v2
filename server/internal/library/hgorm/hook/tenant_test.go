@@ -16,16 +16,22 @@ import (
 	"hotgo/internal/dao"
 	"hotgo/internal/library/hgorm/hook"
 	"hotgo/internal/model"
+	"os"
 	"testing"
 )
 
-func init() {
+func requireTenantIntegration(t *testing.T) {
+	t.Helper()
+	if os.Getenv("HOTGO_DB_INTEGRATION") != "1" {
+		t.Skip("set HOTGO_DB_INTEGRATION=1 to run tenant database tests")
+	}
 	g.DB().SetDryRun(true)
 	g.DB().SetDebug(true)
 }
 
 // TestSaveTenant_User 以用户身份增改购买订单数据
 func TestSaveTenant_User(t *testing.T) {
+	requireTenantIntegration(t)
 
 	// 设置上下文用户身份为用户
 	ctx := context.WithValue(gctx.New(), consts.ContextHTTPKey, &model.Context{

@@ -11,11 +11,19 @@ import (
 	"context"
 	"github.com/gogf/gf/v2/errors/gerror"
 	"hotgo/internal/library/hgrds/lock"
+	"os"
 	"runtime"
 	"sync"
 	"testing"
 	"time"
 )
+
+func TestMain(m *testing.M) {
+	if os.Getenv("HOTGO_REDIS_INTEGRATION") != "1" {
+		return
+	}
+	os.Exit(m.Run())
+}
 
 func TestDefaultLock(t *testing.T) {
 	var wg sync.WaitGroup

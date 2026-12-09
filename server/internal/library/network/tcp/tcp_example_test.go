@@ -11,6 +11,7 @@ import (
 	"github.com/gogf/gf/v2/os/gctx"
 	"github.com/gogf/gf/v2/test/gtest"
 	"hotgo/internal/library/network/tcp"
+	"os"
 	"testing"
 	"time"
 )
@@ -85,6 +86,9 @@ func startTCPServer() {
 
 // 一个基本的消息收发
 func TestSendMsg(t *testing.T) {
+	if os.Getenv("HOTGO_TCP_INTEGRATION") != "1" {
+		t.Skip("set HOTGO_TCP_INTEGRATION=1 to run the fixed-port TCP integration example")
+	}
 	T = t
 	go startTCPServer()
 

@@ -11,13 +11,22 @@ import (
 	"github.com/gogf/gf/v2/os/gtime"
 	"github.com/gogf/gf/v2/test/gtest"
 	"hotgo/internal/library/location"
+	"os"
 	"sync"
 	"testing"
 )
 
 var ip = "120.12.151.65"
 
+func requireLocationIntegration(t *testing.T) {
+	t.Helper()
+	if os.Getenv("HOTGO_LOCATION_INTEGRATION") != "1" {
+		t.Skip("set HOTGO_LOCATION_INTEGRATION=1 to run network-backed IP location tests")
+	}
+}
+
 func Test_GetLocation(t *testing.T) {
+	requireLocationIntegration(t)
 	ctx := gctx.New()
 	data, err := location.GetLocation(ctx, ip)
 	if err != nil {
@@ -28,6 +37,7 @@ func Test_GetLocation(t *testing.T) {
 }
 
 func Test_ParallelGetLocation(t *testing.T) {
+	requireLocationIntegration(t)
 	ctx := gctx.New()
 	start := gtime.Now()
 
@@ -45,6 +55,7 @@ func Test_ParallelGetLocation(t *testing.T) {
 }
 
 func Test_ConcurrentGetLocation(t *testing.T) {
+	requireLocationIntegration(t)
 	gtest.C(t, func(t *gtest.T) {
 		ctx := gctx.New()
 		start := gtime.Now()

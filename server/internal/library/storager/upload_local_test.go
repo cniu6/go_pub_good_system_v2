@@ -2,60 +2,77 @@ package storager
 
 import (
 	"crypto/md5"
-	"errors"
 	"fmt"
 	"io"
 	"os"
+	"path/filepath"
 	"testing"
 )
 
 func TestMergePartFile(t *testing.T) {
-	srcFile, _ := os.Open("1.zip")
+	srcFile, err := os.Open("1.zip")
+	if os.IsNotExist(err) {
+		t.Skip("requires the optional 1.zip multipart fixture")
+	}
+	if err != nil {
+		t.Fatal(err)
+	}
 	defer srcFile.Close()
+
 	fileInfo, err := srcFile.Stat()
 	if err != nil {
-		t.Error(err)
+		t.Fatal(err)
 	}
-	hash := md5.New()
-	_, err = io.Copy(hash, srcFile)
-	sum := hash.Sum(nil)
-	fileHash := fmt.Sprintf("%x", sum)
+	if fileInfo.Size() == 0 {
+		t.Skip("multipart fixture is empty")
+	}
 
-	var singleSize = int64(1024 * 1024 * 100)
+	hash := md5.New()
+	if _, err = io.Copy(hash, srcFile); err != nil {
+		t.Fatal(err)
+	}
+	fileHash := fmt.Sprintf("%x", hash.Sum(nil))
+
+	tmpDir := t.TempDir()
+	dstPath := filepath.Join(t.TempDir(), "2.zip")
+	const singleSize = int64(1024 * 1024 * 100)
 	chunks := int(fileInfo.Size() / singleSize)
 	if fileInfo.Size()%singleSize != 0 {
-		chunks += 1
+		chunks++
 	}
-	srcFile.Seek(0, io.SeekStart)
+	if _, err = srcFile.Seek(0, io.SeekStart); err != nil {
+		t.Fatal(err)
+	}
 	for j := 0; j < chunks; j++ {
 		partSize := singleSize
 		if j == chunks-1 {
 			partSize = fileInfo.Size() - int64(j)*singleSize
 		}
 		partData := make([]byte, partSize)
-		_, err = io.ReadFull(srcFile, partData)
-		pf, _ := os.Create(fmt.Sprintf("tmp/%d", j+1))
-		_, err = pf.Write(partData)
-		if err != nil {
-			t.Error(err)
-			return
+		if _, err = io.ReadFull(srcFile, partData); err != nil {
+			t.Fatal(err)
 		}
-		pf.Close()
+		partPath := filepath.Join(tmpDir, fmt.Sprintf("%d", j+1))
+		if err = os.WriteFile(partPath, partData, 0o600); err != nil {
+			t.Fatal(err)
+		}
 	}
 
-	err = MergePartFile("tmp/", "2.zip")
+	if err = MergePartFile(tmpDir, dstPath); err != nil {
+		t.Fatal(err)
+	}
+
+	f2, err := os.Open(dstPath)
 	if err != nil {
-		t.Error(err)
-		return
+		t.Fatal(err)
 	}
-
-	f2, _ := os.Open("2.zip")
+	defer f2.Close()
 	hash2 := md5.New()
-	_, err = io.Copy(hash2, f2)
-	sum2 := hash.Sum(nil)
-	fileHash2 := fmt.Sprintf("%x", sum2)
-	if fileHash != fileHash2 {
-		t.Error(errors.New("hash mismatch"))
+	if _, err = io.Copy(hash2, f2); err != nil {
+		t.Fatal(err)
 	}
-
+	fileHash2 := fmt.Sprintf("%x", hash2.Sum(nil))
+	if fileHash != fileHash2 {
+		t.Fatalf("hash mismatch: source=%s merged=%s", fileHash, fileHash2)
+	}
 }
