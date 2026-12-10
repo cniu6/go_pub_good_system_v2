@@ -1,31 +1,11 @@
 ## 环境搭建
 
-目录
+### 前端
 
-- 前端环境
-- 后端环境
-- 使用说明
+安装 [Node.js](https://nodejs.org/zh-cn/) 和 pnpm 10.34.9。Node.js 版本须符合前端清单的 `^20.19.0 || >=22.12.0`，不要使用旧版 Node 16/18。用 `node -v`、`pnpm -v` 检查实际版本，再在 `web` 目录执行 `pnpm install --frozen-lockfile`。
 
-### 前端环境
+### 后端
 
-1. 前往https://nodejs.org/zh-cn/下载当前版本node
-2. 命令行运行 `node -v` 若控制台输出版本号则node安装成功
-3. node 版本需大于等于 `16.0`
-4. 安装pnpm：`npm install -g pnpm`
-5. 命令行运行 `pnpm -v` 若控制台输出版本号则前端环境搭建成功
+从 [Go 官方下载页](https://go.dev/dl/) 安装符合 `server/go.mod` 的工具链（当前最低为 Go 1.27.5），用 `go version` 检查。离线机器提前准备工具链和依赖缓存。构建不需要连接业务库；启动完整应用则需要 MySQL（InnoDB）或 PostgreSQL，并导入对应方言的初始化 SQL。
 
-### 后端环境
-1. 下载golang安装 版本号需>=1.23
-2. 国际: https://golang.org/dl/
-3. 国内: https://golang.google.cn/dl/
-4. 命令行运行 go 若控制台输出各类提示命令 则安装成功 输入 `go version` 确认版本大于1.23
-5. 开发工具推荐 [Goland](https://www.jetbrains.com/go/)
-
-### 使用说明
-
-> 需要本地具有 git node golang 环境
-
-- node版本 >= 20.0.0
-- golang版本 >= 1.23
-- mysql版本 >= 5.7，引擎需要是 innoDB 或 postgresql版本 >=14
-- IDE推荐：Goland
+生产优先 Redis。默认缓存 `auto` 只允许开发单实例在 Redis 不可用时回退到内存。安装、可信代理、缓存选择与旧库升级步骤见[安装文档](start-installation.md)；测试命令、所需数据和验证范围见[本地验收指南](start-acceptance.md)。

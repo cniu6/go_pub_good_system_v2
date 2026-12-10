@@ -12,11 +12,9 @@ import (
 	"github.com/gogf/gf/v2/encoding/gjson"
 	"github.com/gogf/gf/v2/errors/gerror"
 	"github.com/gogf/gf/v2/frame/g"
-	"github.com/gogf/gf/v2/net/ghttp"
 	"github.com/gogf/gf/v2/os/gctx"
 	"hotgo/internal/consts"
 	"hotgo/internal/dao"
-	"hotgo/internal/library/location"
 	"hotgo/internal/library/payment"
 	"hotgo/internal/model/entity"
 	"hotgo/internal/model/input/payin"
@@ -35,9 +33,16 @@ func (s *sPay) Notify(ctx context.Context, in *payin.PayNotifyInp) (res *payin.P
 	client := payment.New(in.PayType)
 	data, err := client.Notify(ctx, payin.NotifyInp{})
 	if err != nil {
-		return
+		return nil, err
 	}
+	return s.applyNotification(ctx, in, client, data)
+}
 
+// applyNotification 仅处理渠道已验签的通知；它不是独立的 HTTP 入口。
+func (s *sPay) applyNotification(ctx context.Context, in *payin.PayNotifyInp, client payment.PayClient, data *payin.NotifyModel) (res *payin.PayNotifyModel, err error) {
+	if data == nil || data.OutTradeNo == "" || data.TransactionId == "" {
+		return nil, gerror.New("支付通知缺少商户单号或渠道交易号")
+	}
 	var models *entity.PayLog
 	if err = s.Model(ctx).Where(dao.PayLog.Columns().OutTradeNo, data.OutTradeNo).Scan(&models); err != nil {
 		return
@@ -58,6 +63,9 @@ func (s *sPay) Notify(ctx context.Context, in *payin.PayNotifyInp) (res *payin.P
 		// 已支付成功的记录允许补跑业务回调（回调实现需保证幂等），
 		// 避免首次回调失败后支付平台重试被"已处理"拦截导致已支付未入账
 		if models.PayStatus == consts.PayStatusOk {
+			if models.TransactionId != data.TransactionId || models.ActualAmount != data.ActualAmount {
+				return nil, gerror.New("重复通知与已处理支付记录不一致，请核对渠道交易")
+			}
 			err = payment.NotifyCall(ctx, &payin.NotifyCallFuncInp{Pay: models})
 			return
 		}
@@ -66,8 +74,10 @@ func (s *sPay) Notify(ctx context.Context, in *payin.PayNotifyInp) (res *payin.P
 	}
 
 	var traceIds []string
-	if err = models.TraceIds.Scan(&traceIds); err != nil {
-		return
+	if models.TraceIds != nil {
+		if err = models.TraceIds.Scan(&traceIds); err != nil {
+			return
+		}
 	}
 	traceIds = append(traceIds, gctx.CtxId(ctx))
 
@@ -75,22 +85,16 @@ func (s *sPay) Notify(ctx context.Context, in *payin.PayNotifyInp) (res *payin.P
 	models.PayStatus = consts.PayStatusOk
 	models.PayAt = data.PayAt
 	models.ActualAmount = data.ActualAmount
-	models.PayIp = location.GetClientIp(ghttp.RequestFromCtx(ctx))
+	models.PayIp = in.ClientIP
 	models.TraceIds = gjson.New(traceIds)
 
-	result, err := s.Model(ctx).
-		Fields(
-			dao.PayLog.Columns().TransactionId,
-			dao.PayLog.Columns().PayStatus,
-			dao.PayLog.Columns().PayAt,
-			dao.PayLog.Columns().PayIp,
-			dao.PayLog.Columns().TraceIds,
-			dao.PayLog.Columns().ActualAmount,
-		).
-		Where(dao.PayLog.Columns().Id, models.Id).
-		Where(dao.PayLog.Columns().PayStatus, consts.PayStatusWait).
-		OmitEmpty().
-		Data(models).Update()
+	cols := dao.PayLog.Columns()
+	result, err := s.Model(ctx).Where(cols.Id, models.Id).Where(cols.PayStatus, consts.PayStatusWait).
+		Data(g.Map{
+			cols.TransactionId: models.TransactionId, cols.PayStatus: models.PayStatus,
+			cols.PayAt: models.PayAt, cols.PayIp: models.PayIp, cols.TraceIds: models.TraceIds,
+			cols.ActualAmount: models.ActualAmount, // 全额优惠产生的零实付也必须写入。
+		}).Update()
 	if err != nil {
 		return
 	}
@@ -101,8 +105,15 @@ func (s *sPay) Notify(ctx context.Context, in *payin.PayNotifyInp) (res *payin.P
 	}
 
 	if ret == 0 {
-		g.Log().Warningf(ctx, "没有被更新的数据行")
-		return
+		// 另一份通知可能已写入支付记录，但业务入账尚未成功；按数据库中的结果补跑幂等回调。
+		var stored *entity.PayLog
+		if err = s.Model(ctx).Where(cols.Id, models.Id).Scan(&stored); err != nil {
+			return nil, err
+		}
+		if stored == nil || stored.PayStatus != consts.PayStatusOk || stored.TransactionId != data.TransactionId || stored.ActualAmount != data.ActualAmount {
+			return nil, gerror.New("并发通知与已处理支付记录不一致，请核对渠道交易")
+		}
+		models = stored
 	}
 
 	// 回调业务（同步执行，失败返回错误交由支付平台重试）

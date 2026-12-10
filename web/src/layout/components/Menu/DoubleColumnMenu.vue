@@ -24,26 +24,10 @@
             :key="menu.key"
             class="first-level-item"
             :class="{ active: activeFirstMenu === menu.key }"
-            :style="
-              activeFirstMenu === menu.key
-                ? {
-                    background: designStore.appTheme,
-                    color: '#ffffff',
-                  }
-                : {}
-            "
             @click="selectFirstMenu(menu)"
           >
-            <n-icon
-              v-if="menu.icon"
-              :component="menu.icon"
-              :size="20"
-              :style="activeFirstMenu === menu.key ? { color: '#ffffff' } : {}"
-            />
-            <div
-              class="menu-title"
-              :style="activeFirstMenu === menu.key ? { color: '#ffffff' } : {}"
-            >
+            <component v-if="menu.icon" :is="menu.icon" class="first-level-icon" />
+            <div class="menu-title">
               {{ menu.label }}
             </div>
           </div>
@@ -77,17 +61,9 @@
                 <div
                   class="collapsed-menu-item"
                   :class="{ active: selectedKeys === menu.key }"
-                  :style="
-                    selectedKeys === menu.key
-                      ? {
-                          color: designStore.appTheme,
-                          background: designStore.appTheme + '1a',
-                        }
-                      : {}
-                  "
                   @click="clickMenuItem(menu.key)"
                 >
-                  <n-icon v-if="menu.icon" :component="menu.icon" :size="18" />
+                  <component v-if="menu.icon" :is="menu.icon" class="collapsed-menu-icon" />
                   <n-icon v-else :size="18">
                     <MenuOutlined />
                   </n-icon>
@@ -137,6 +113,7 @@
   });
 
   const isLongSiteName = computed(() => (userStore.loginConfig?.projectName?.length ?? 0) > 10);
+  const activeMenuBackground = computed(() => `${designStore.appTheme}1a`);
 
   // 菜单样式类
   const getMenuClass = computed(() => {
@@ -408,6 +385,8 @@
 
           &.active {
             font-weight: 600;
+            background: v-bind('designStore.appTheme');
+            color: #fff;
           }
         }
       }
@@ -449,6 +428,12 @@
 
         &.active {
           font-weight: 600;
+          background: v-bind('designStore.appTheme');
+          color: #fff;
+        }
+
+        .first-level-icon {
+          font-size: 20px;
         }
 
         .menu-title {
@@ -482,6 +467,11 @@
           &:hover {
             background: rgba(64, 158, 255, 0.08);
             color: #409eff;
+          }
+
+          &.active {
+            color: v-bind('designStore.appTheme');
+            background: v-bind(activeMenuBackground);
           }
         }
       }
@@ -523,6 +513,15 @@
           &:hover {
             background: rgba(64, 158, 255, 0.12);
             color: #fff;
+          }
+
+          &.active {
+            color: v-bind('designStore.appTheme');
+            background: v-bind(activeMenuBackground);
+          }
+
+          .collapsed-menu-icon {
+            font-size: 18px;
           }
         }
       }

@@ -270,6 +270,40 @@ func TestLegacySessionRecordRemainsUsable(t *testing.T) {
 	}
 }
 
+func TestPeekDoesNotMutateMemoryToken(t *testing.T) {
+	ctx := context.Background()
+	store := setupControlledCache(t)
+	user := &model.Identity{Id: 7108, App: "admin"}
+	header, _, err := Login(ctx, user)
+	if err != nil {
+		t.Fatal(err)
+	}
+	cached := &Token{ExpireAt: time.Now().Add(time.Hour).Unix()}
+	if err := store.Set(ctx, GetTokenKey(user.App, GetAuthKey(header)), cached, time.Hour); err != nil {
+		t.Fatal(err)
+	}
+	var wg sync.WaitGroup
+	errors := make(chan error, 8)
+	for i := 0; i < 8; i++ {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			_, err := PeekLoginUser(testRequest(header))
+			errors <- err
+		}()
+	}
+	wg.Wait()
+	close(errors)
+	for err := range errors {
+		if err != nil {
+			t.Fatal(err)
+		}
+	}
+	if cached.SessionId != "" || cached.HardExpireAt != 0 {
+		t.Fatal("read-only validation mutated the shared cache entry")
+	}
+}
+
 func TestSignedLifetimeCannotOverflow(t *testing.T) {
 	for _, cfg := range []model.TokenConfig{
 		{Expires: 0}, {Expires: -1}, {Expires: 1 << 62},

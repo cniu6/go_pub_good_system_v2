@@ -8,12 +8,14 @@ package websocket
 import (
 	"github.com/gogf/gf/v2/frame/g"
 	"github.com/gogf/gf/v2/net/ghttp"
+	"github.com/gogf/gf/v2/os/gcron"
 	"github.com/gogf/gf/v2/os/gctx"
 	"github.com/gogf/gf/v2/os/grpool"
 	"github.com/gogf/gf/v2/os/gtime"
 	"github.com/gorilla/websocket"
 	"hotgo/internal/library/token"
 	"net/http"
+	"sync"
 )
 
 var (
@@ -21,18 +23,48 @@ var (
 	clientManager = NewClientManager()            // 客户端管理
 	routers       = make(map[string]EventHandler) // 消息路由
 	msgGo         = grpool.New(20)                // 消息处理协程池
+	lifecycleMu   sync.Mutex
+	managerDone   chan struct{}
+	clientWorkers sync.WaitGroup
 )
+
+const heartbeatJobName = "websocket-timeouts"
 
 // Start 启动
 func Start() {
-	go clientManager.start()
-	go clientManager.ping()
+	lifecycleMu.Lock()
+	defer lifecycleMu.Unlock()
+	if managerDone != nil {
+		return
+	}
+	managerDone = make(chan struct{})
+	go func(done chan struct{}) {
+		defer close(done)
+		clientManager.start()
+	}(managerDone)
+	clientManager.ping()
 	g.Log().Debug(mctx, "start websocket..")
 }
 
-// Stop 关闭
+// Stop 停止接收新连接，并等待已有连接读写协程退出后再停止管理器。
 func Stop() {
+	lifecycleMu.Lock()
+	defer lifecycleMu.Unlock()
+	if managerDone == nil {
+		return
+	}
+	gcron.Remove(heartbeatJobName)
+	clients := clientManager.GetClients()
+	for client := range clients {
+		client.close()
+	}
+	clientWorkers.Wait()
+	for client := range clients {
+		clientManager.EventUnregister(client)
+	}
 	clientManager.closeSignal <- struct{}{}
+	<-managerDone
+	managerDone = nil
 }
 
 // 默认不限单条消息大小，一帧就能把内存撑爆
@@ -52,11 +84,24 @@ func WsPage(r *ghttp.Request) {
 	if err != nil {
 		return
 	}
+	lifecycleMu.Lock()
+	defer lifecycleMu.Unlock()
+	if managerDone == nil {
+		_ = conn.Close()
+		return
+	}
 	conn.SetReadLimit(maxMessageSize)
 	currentTime := uint64(gtime.Now().Unix())
 	client := NewClient(r, conn, currentTime)
-	go client.read()
-	go client.write()
-	// 用户连接事件
-	clientManager.Register <- client
+	// 先登记再启动协程，Stop 的快照不会漏掉尚未消费注册事件的连接。
+	clientManager.EventRegister(client)
+	clientWorkers.Add(2)
+	go func() {
+		defer clientWorkers.Done()
+		client.read()
+	}()
+	go func() {
+		defer clientWorkers.Done()
+		client.write()
+	}()
 }

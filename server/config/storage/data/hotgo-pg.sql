@@ -7095,8 +7095,14 @@ ALTER SEQUENCE hg_sys_attachment_id_seq RESTART WITH 9;
 -- hg_sys_blacklist
 ALTER SEQUENCE hg_sys_blacklist_id_seq RESTART WITH 8;
 
--- hg_sys_config
-ALTER SEQUENCE hg_sys_config_id_seq RESTART WITH 129;
+-- 显式插入种子 ID 不会推进 BIGSERIAL；只向前校准，下一个默认值必须大于已用 ID。
+SELECT setval('hg_sys_config_id_seq', seed.max_id, true)
+FROM (SELECT MAX(id) AS max_id FROM hg_sys_config) AS seed, hg_sys_config_id_seq AS seq
+WHERE seq.last_value < seed.max_id OR (seq.last_value = seed.max_id AND NOT seq.is_called);
+
+SELECT setval('hg_sys_provinces_id_seq', seed.max_id, true)
+FROM (SELECT MAX(id) AS max_id FROM hg_sys_provinces) AS seed, hg_sys_provinces_id_seq AS seq
+WHERE seq.last_value < seed.max_id OR (seq.last_value = seed.max_id AND NOT seq.is_called);
 
 -- hg_sys_cron
 ALTER SEQUENCE hg_sys_cron_id_seq RESTART WITH 11;

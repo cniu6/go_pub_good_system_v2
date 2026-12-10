@@ -84,7 +84,7 @@ func (c *cMonitor) UserOnlineList(ctx context.Context, req *monitor.UserOnlineLi
 			Os:            useragent.GetOs(conn.UserAgent),
 			Browser:       useragent.GetBrowser(conn.UserAgent),
 			FirstTime:     conn.User.LoginAt.Unix(),
-			HeartbeatTime: conn.HeartbeatTime,
+			HeartbeatTime: conn.GetHeartbeatTime(),
 			App:           conn.User.App,
 			UserId:        conn.User.Id,
 			Username:      conn.User.Username,

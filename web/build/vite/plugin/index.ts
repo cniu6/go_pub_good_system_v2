@@ -45,7 +45,6 @@ export function createVitePlugins(viteEnv: ViteEnv, isBuild: boolean) {
     }),
   ];
 
-  // vite-plugin-html
   vitePlugins.push(configHtmlPlugin(viteEnv, isBuild));
 
   if (isBuild) {

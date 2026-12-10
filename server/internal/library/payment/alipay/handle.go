@@ -34,7 +34,7 @@ type aliPay struct {
 func (h *aliPay) Refund(ctx context.Context, in payin.RefundInp) (res *payin.RefundModel, err error) {
 	client, err := GetClient(h.config)
 	if err != nil {
-		return
+		return &payin.RefundModel{Rejected: true}, gerror.Wrap(err, "支付宝退款客户端初始化失败，未提交退款请求")
 	}
 
 	bm := make(gopay.BodyMap)
@@ -45,14 +45,34 @@ func (h *aliPay) Refund(ctx context.Context, in payin.RefundInp) (res *payin.Ref
 
 	refund, err := client.TradeRefund(ctx, bm)
 	if err != nil {
-		return
+		return nil, gerror.Wrap(err, "支付宝退款请求结果未确认，请核对支付平台后处理")
 	}
+	if err = checkRefundResponse(refund); err != nil {
+		return nil, err
+	}
+	return &payin.RefundModel{}, nil
+}
 
-	if refund.Response.FundChange != "Y" {
-		err = gerror.New("支付宝本次退款未发生资金变化！")
-		return
+// checkRefundResponse 将支付宝退款响应映射为明确的受理状态。
+// fund_change=N 也可能是幂等重放，不能据此确认“未退款”。
+func checkRefundResponse(refund *alipay.TradeRefundResponse) error {
+	if refund == nil || refund.Response == nil {
+		return gerror.New("支付宝退款响应为空，退款结果未确认，请核对支付平台后处理")
 	}
-	return
+	response := refund.Response
+	switch response.Code {
+	case "":
+		return gerror.New("支付宝退款响应缺少业务结果码，退款结果未确认，请核对支付平台后处理")
+	case "10000":
+	default:
+		return gerror.Newf("支付宝返回业务错误，退款结果未确认(code:%s subCode:%s subMsg:%s)，请核对支付平台后处理",
+			response.Code, response.SubCode, response.SubMsg)
+	}
+	if response.FundChange != "Y" {
+		return gerror.Newf("支付宝未确认本次退款资金变化(fund_change:%s)，退款结果未确认，请核对支付平台后处理",
+			response.FundChange)
+	}
+	return nil
 }
 
 // Notify 异步通知

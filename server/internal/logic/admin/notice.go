@@ -93,7 +93,10 @@ func (s *sAdminNotice) Edit(ctx context.Context, in *adminin.NoticeEditInp) (err
 		return nil
 	}
 
-	// 新增
+	// 新增时与数据库默认值保持一致；停用消息只保存，不发送给在线用户。
+	if in.Status == 0 {
+		in.Status = consts.StatusEnabled
+	}
 	in.CreatedBy = member.Id
 	in.CreatedAt = gtime.Now()
 	in.Id, err = s.Model(ctx, &handler.Option{FilterAuth: false}).Data(in).OmitEmptyData().InsertAndGetId()
@@ -102,10 +105,9 @@ func (s *sAdminNotice) Edit(ctx context.Context, in *adminin.NoticeEditInp) (err
 		return err
 	}
 
-	// 推送通知
-	response := &websocket.WResponse{
-		Event: "notice",
-		Data:  in,
+	response := noticePushResponse(in)
+	if response == nil {
+		return nil
 	}
 	simple.SafeGo(ctx, func(ctx context.Context) {
 		if in.Type == consts.NoticeTypeLetter {
@@ -119,7 +121,19 @@ func (s *sAdminNotice) Edit(ctx context.Context, in *adminin.NoticeEditInp) (err
 	return
 }
 
-// Status 更新部门状态
+func noticePushResponse(in *adminin.NoticeEditInp) *websocket.WResponse {
+	if in.Status != consts.StatusEnabled {
+		return nil
+	}
+	switch in.Type {
+	case consts.NoticeTypeNotice, consts.NoticeTypeNotify, consts.NoticeTypeLetter:
+		return &websocket.WResponse{Event: "notice", Data: in}
+	default:
+		return nil
+	}
+}
+
+// Status 更新公告状态
 func (s *sAdminNotice) Status(ctx context.Context, in *adminin.NoticeStatusInp) (err error) {
 	if in.Id <= 0 {
 		err = gerror.New("ID不能为空")
@@ -167,8 +181,9 @@ func (s *sAdminNotice) View(ctx context.Context, in *adminin.NoticeViewInp) (res
 
 // api列表 不需要登陆
 func (s *sAdminNotice) ApiList(ctx context.Context, in *adminin.NoticeListInp) (list []*adminin.NoticeViewModel, totalCount int, err error) {
-
-	mod := s.Model(ctx)
+	cols := dao.AdminNotice.Columns()
+	mod := s.Model(ctx).Where(cols.Status, consts.StatusEnabled).
+		WhereIn(cols.Type, []int{consts.NoticeTypeNotify, consts.NoticeTypeNotice})
 
 	if in.Title != "" {
 		mod = mod.WhereLike("title", likeKeyword(in.Title))

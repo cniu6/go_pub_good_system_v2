@@ -21,6 +21,7 @@ import (
 	"hotgo/internal/model"
 	"hotgo/internal/model/entity"
 	"hotgo/internal/model/input/payin"
+	"hotgo/utility/convert"
 	"time"
 )
 
@@ -36,9 +37,17 @@ type wxPay struct {
 
 // Refund 订单退款
 func (h *wxPay) Refund(ctx context.Context, in payin.RefundInp) (res *payin.RefundModel, err error) {
+	totalFen, err := convert.YuanToFen(in.Pay.PayAmount)
+	if err != nil {
+		return &payin.RefundModel{Rejected: true}, err
+	}
+	refundFen, err := convert.YuanToFen(in.RefundMoney)
+	if err != nil {
+		return &payin.RefundModel{Rejected: true}, err
+	}
 	client, err := GetClient(h.config)
 	if err != nil {
-		return nil, err
+		return &payin.RefundModel{Rejected: true}, gerror.Wrap(err, "微信退款客户端初始化失败，未提交退款请求")
 	}
 
 	bm := make(gopay.BodyMap)
@@ -46,26 +55,46 @@ func (h *wxPay) Refund(ctx context.Context, in payin.RefundInp) (res *payin.Refu
 		Set("out_refund_no", in.RefundSn).
 		Set("reason", in.Remark).
 		SetBodyMap("amount", func(bm gopay.BodyMap) {
-			bm.Set("total", int64(in.Pay.PayAmount*100)).
+			bm.Set("total", totalFen).
 				Set("currency", "CNY").
-				Set("refund", int64(in.RefundMoney*100))
+				Set("refund", refundFen)
 		})
 
 	refund, err := client.V3Refund(ctx, bm)
 	if err != nil {
-		return
+		return nil, gerror.Wrap(err, "微信退款请求结果未确认，请核对支付平台后处理")
 	}
+	if err = checkRefundResponse(refund); err != nil {
+		return nil, err
+	}
+	return &payin.RefundModel{}, nil
+}
 
-	if refund.Error != "" {
-		err = gerror.Newf("微信支付发起退款失败,原因：%v", refund.Response.Status)
-		return
+// checkRefundResponse 将微信退款响应映射为明确的受理状态。
+// PROCESSING 只表示已受理，不能当作最终退款完成。
+func checkRefundResponse(refund *wechat.RefundRsp) error {
+	if refund == nil {
+		return gerror.New("微信退款响应为空，退款结果未确认，请核对支付平台后处理")
 	}
-
-	if refund.Response.Status != "SUCCESS" && refund.Response.Status != "PROCESSING" {
-		err = gerror.Newf("微信支付发起退款失败,状态码：%v", refund.Response.Status)
-		return
+	if refund.Error != "" || refund.Code != wechat.Success {
+		return gerror.Newf("微信退款请求失败(code:%d error:%s)，退款结果未确认，请核对支付平台后处理",
+			refund.Code, refund.Error)
 	}
-	return
+	if refund.ErrResponse.Code != "" {
+		return gerror.Newf("微信返回业务错误(code:%s message:%s)，退款结果未确认，请核对支付平台后处理",
+			refund.ErrResponse.Code, refund.ErrResponse.Message)
+	}
+	if refund.Response == nil {
+		return gerror.New("微信退款响应明细为空，退款结果未确认，请核对支付平台后处理")
+	}
+	switch refund.Response.Status {
+	case "SUCCESS":
+		return nil
+	case "PROCESSING":
+		return gerror.New("微信已受理退款，尚未完成，请核对支付平台最终结果")
+	default:
+		return gerror.Newf("微信退款状态未确认(status:%s)，请核对支付平台后处理", refund.Response.Status)
+	}
 }
 
 // Notify 异步通知
@@ -149,13 +178,17 @@ func (h *wxPay) NotifyBindings(data *payin.NotifyModel, pay *entity.PayLog) erro
 
 // CreateOrder 创建订单
 func (h *wxPay) CreateOrder(ctx context.Context, in payin.CreateOrderInp) (res *payin.CreateOrderModel, err error) {
+	totalFen, err := convert.YuanToFen(in.Pay.PayAmount)
+	if err != nil {
+		return nil, err
+	}
 	switch in.Pay.TradeType {
 	case consts.TradeTypeWxScan:
-		return h.scan(ctx, in)
+		return h.scan(ctx, in, totalFen)
 	case consts.TradeTypeWxMP, consts.TradeTypeWxMini:
-		return h.jsapi(ctx, in)
+		return h.jsapi(ctx, in, totalFen)
 	case consts.TradeTypeWxH5:
-		return h.h5(ctx, in)
+		return h.h5(ctx, in, totalFen)
 	default:
 		err = gerror.Newf("暂未支持的交易方式：%v", in.Pay.TradeType)
 	}
@@ -216,7 +249,7 @@ func getPublicKeyMap(client *wechat.ClientV3) (wxPublicKeyMap map[string]*rsa.Pu
 }
 
 // scan 创建扫码支付订单
-func (h *wxPay) scan(ctx context.Context, in payin.CreateOrderInp) (res *payin.CreateOrderModel, err error) {
+func (h *wxPay) scan(ctx context.Context, in payin.CreateOrderInp, totalFen int64) (res *payin.CreateOrderModel, err error) {
 	client, err := GetClient(h.config)
 	if err != nil {
 		return
@@ -230,7 +263,7 @@ func (h *wxPay) scan(ctx context.Context, in payin.CreateOrderInp) (res *payin.C
 		Set("time_expire", time.Now().Add(2*time.Hour).Format(time.RFC3339)).
 		Set("notify_url", in.Pay.NotifyUrl).
 		SetBodyMap("amount", func(bm gopay.BodyMap) {
-			bm.Set("total", int64(in.Pay.PayAmount*100)).
+			bm.Set("total", totalFen).
 				Set("currency", "CNY")
 		})
 
@@ -252,7 +285,7 @@ func (h *wxPay) scan(ctx context.Context, in payin.CreateOrderInp) (res *payin.C
 }
 
 // h5 创建H5支付订单
-func (h *wxPay) h5(ctx context.Context, in payin.CreateOrderInp) (res *payin.CreateOrderModel, err error) {
+func (h *wxPay) h5(ctx context.Context, in payin.CreateOrderInp, totalFen int64) (res *payin.CreateOrderModel, err error) {
 	client, err := GetClient(h.config)
 	if err != nil {
 		return
@@ -267,7 +300,7 @@ func (h *wxPay) h5(ctx context.Context, in payin.CreateOrderInp) (res *payin.Cre
 		Set("time_expire", time.Now().Add(2*time.Hour).Format(time.RFC3339)).
 		Set("notify_url", in.Pay.NotifyUrl).
 		SetBodyMap("amount", func(b gopay.BodyMap) {
-			b.Set("total", int64(in.Pay.PayAmount*100)).
+			b.Set("total", totalFen).
 				Set("currency", "CNY")
 		}).
 		SetBodyMap("scene_info", func(b gopay.BodyMap) {
@@ -296,7 +329,7 @@ func (h *wxPay) h5(ctx context.Context, in payin.CreateOrderInp) (res *payin.Cre
 }
 
 // jsapi 创建jsapi支付订单
-func (h *wxPay) jsapi(ctx context.Context, in payin.CreateOrderInp) (res *payin.CreateOrderModel, err error) {
+func (h *wxPay) jsapi(ctx context.Context, in payin.CreateOrderInp, totalFen int64) (res *payin.CreateOrderModel, err error) {
 	jsApi := new(payin.JSAPI)
 	jsApi.Config, err = weOpen.GetJsConfig(ctx, in.Pay.ReturnUrl)
 	if err != nil {
@@ -316,7 +349,7 @@ func (h *wxPay) jsapi(ctx context.Context, in payin.CreateOrderInp) (res *payin.
 		Set("time_expire", time.Now().Add(2*time.Hour).Format(time.RFC3339)).
 		Set("notify_url", in.Pay.NotifyUrl).
 		SetBodyMap("amount", func(bm gopay.BodyMap) {
-			bm.Set("total", int64(in.Pay.PayAmount*100)).
+			bm.Set("total", totalFen).
 				Set("currency", "CNY")
 		}).
 		SetBodyMap("payer", func(bm gopay.BodyMap) {

@@ -7,8 +7,9 @@
 
 ### 环境要求
 
-- Node.js 20.19+（20.x）或 22.12+，推荐当前受支持的 LTS；Node 16/18 与当前构建插件不兼容
-- Go >= 1.24.4，以服务端 go.mod 为最低版本约束，生产应使用受支持的最新补丁版本
+- Node.js `^20.19.0 || >=22.12.0`，推荐当前受支持的 LTS；Node 16/18 与当前构建插件不兼容
+- pnpm 10.34.9，与 `web/pnpm-lock.yaml` 配套；不要混用 npm/yarn 锁文件
+- Go 1.27.5，以 `server/go.mod` 为最低版本约束，生产应使用受支持的最新补丁版本
 - GoFrame v2.10.3（由 go.mod 锁定）
 - mysql版本 >=5.7 或 postgresql版本 >=14
 - Redis >= 6.0（**生产首选、集群必需**；单机 SQL 可作临时过渡。默认 `cache.adapter: auto` 只在开发模式允许 Redis 不可用时降级为进程内缓存，生产模式/集群不会降级）
@@ -94,6 +95,8 @@
 
 ### 不依赖真实服务的回归验证
 
+完整命令、opt-in 集成测试守卫、竞态检测、UI 冒烟与外部服务验证边界见[验收复现指南](start-acceptance.md)。最基本的本地命令如下：
+
 ```shell
 cd server
 go build ./...
@@ -101,9 +104,12 @@ go vet ./...
 go test ./...
 
 cd ../web
-npm run test:unit
-npm run build
+pnpm install --frozen-lockfile
+pnpm run test:unit
+pnpm run build
 ```
+
+前端必须使用 pnpm 10.34.9；生产构建固定使用 `vite-plugin-top-level-await@1.4.4` 与 `@swc/core@1.7.23`，较新的组合存在 AST 兼容性问题。覆盖的 `uuid@11.1.1` 保留安全修复。
 
 默认只运行离线单元测试和本机临时 HTTP/WebSocket 测试，不调用支付、短信或线上业务接口。集成测试必须指向专门的可丢弃测试实例，禁止使用生产配置：
 
@@ -113,23 +119,26 @@ npm run build
 | `HOTGO_CASBIN_INTEGRATION=1` | Casbin 策略数据库测试，可能写入策略 |
 | `HOTGO_REDIS_INTEGRATION=1` | Redis 分布式锁测试 |
 | `HOTGO_LOCATION_INTEGRATION=1` | 需要网络与地理配置的 IP 查询测试 |
-| `HOTGO_TCP_INTEGRATION=1` | 固定端口 TCP 示例测试 |
+| `HOTGO_TCP_INTEGRATION=1` | 回环临时端口 TCP 消息与 RPC 示例测试 |
 | `HOTGO_SQLCACHE_DIALECT` + `HOTGO_SQLCACHE_DSN` | 指定 MySQL/PostgreSQL 的 SQL 缓存集成测试 |
+| `HOTGO_CACHE_INTEGRATION=1` 等 | 缓存迁移 CLI 真实存储测试，详见[验收复现指南](start-acceptance.md) |
+| `HOTGO_PAYMENT_INTEGRATION=1` + `HOTGO_PAYMENT_TEST_DSN` | `integration` 标签下的资金数据库测试，详见[验收复现指南](start-acceptance.md) |
 
-未开启的集成用例会明确显示 SKIP。普通 `go test` 不包含竞态检测；`go test -race` 还需要可用的 C 编译器和 CGO。构建/单测通过不代表已完成真实数据库、支付联调或高并发容量验证。
+除带 `integration` 构建标签的文件默认不参与编译外，未开启的集成用例会明确显示 SKIP。普通 `go test`/`pnpm run test:unit` 不包含竞态检测；`go test -race ./...` 还需要可用的 C 编译器和 CGO，当前在 WSL/Linux + GCC 下可行，不声称 Windows 原生环境支持。单元测试、构建、竞态、真实存储集成、UI 冒烟和外部服务商验证是彼此独立的验收层，不能相互替代。构建/单测通过不代表已完成真实数据库、支付联调或高并发容量验证；本文不记录最终通过数量。
+
+注意资金集成测试绝不使用真实第三方支付或短信：它只使用专用一次性业务库和 provider 测试替身。退款结果未知或已受理但本地写入失败时，保留预占、订单与余额并进入对账；只有明确 `Rejected` 的结果才补偿，不应盲目重试或手工重置状态。
 
 ### 安装步骤
 
-一、克隆项目
+一、准备当前版本的项目代码
 
-```
-git clone https://github.com/bufanyun/hotgo.git && cd hotgo
-```
+本二次开发版以本地仓库或本项目发布包为准。上游 HotGo 仓库可用作参考，但直接克隆上游不会包含本地修复。已有工作副本无需为了安装重新拉取或覆盖代码。
 
 二、配置你的站点信息
 
 1、服务端：
-- 项目数据库文件 `config/storage/data/hotgo.sql` 创建数据库并导入
+- 新建空业务库，MySQL 导入 [`hotgo.sql`](../../server/config/storage/data/hotgo.sql)，PostgreSQL 导入 [`hotgo-pg.sql`](../../server/config/storage/data/hotgo-pg.sql)。不要向已有业务库重放整份初始化文件。
+- 已从旧版 PostgreSQL 种子安装的库：先备份、停服，在目标库和正确的 schema 执行一次 [`seed_sequences_pgsql.sql`](../../server/config/storage/data/upgrade/seed_sequences_pgsql.sql)，再运行[只读序列检查](../../server/config/storage/data/tests/seed_sequences_pgsql.sql)。升级仅推进落后的配置表、地区表自增序列，不改业务行，也不会回拨已领先的序列；新装和 MySQL 无需这个步骤。
 - 将配置文件 `config/config.example.yaml` 复制后改为`config/config.yaml`
 - 将`config/config.yaml`中的`database.default.link`数据库配置改为你自己的：
 ```yaml
@@ -192,10 +201,10 @@ gfcli:
 2、web前端：
 ```shell
     cd web
-    # 使用 Node.js 20.19+（20.x）或 22.12+，并安装 npm/pnpm；不要使用 Node 16/18
+    # 使用 Node.js ^20.19.0 || >=22.12.0 与 pnpm 10.34.9；不要使用 Node 16/18
     
     # 安装依赖
-    pnpm install 
+    pnpm install --frozen-lockfile
     
     # 启动web项目
     pnpm run dev 

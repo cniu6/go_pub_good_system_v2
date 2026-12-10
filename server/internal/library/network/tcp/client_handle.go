@@ -20,7 +20,11 @@ func (client *Client) serverHeartbeat() {
 	}
 
 	ctx := gctx.New()
-	if err := client.conn.Send(ctx, &ServerHeartbeatReq{}); err != nil {
+	conn := client.currentConn()
+	if conn == nil {
+		return
+	}
+	if err := conn.Send(ctx, &ServerHeartbeatReq{}); err != nil {
 		client.logger.Warningf(ctx, "client ServerHeartbeat Send err:%+v", err)
 		return
 	}
@@ -47,7 +51,11 @@ func (client *Client) serverLogin() {
 	data.Sign = encrypt.Md5ToString(fmt.Sprintf("%v%v%v", data.AppId, data.Timestamp, auth.SecretKey))
 
 	ctx := gctx.New()
-	if err := client.conn.Send(ctx, data); err != nil {
+	conn := client.currentConn()
+	if conn == nil {
+		return
+	}
+	if err := conn.Send(ctx, data); err != nil {
 		client.logger.Warningf(ctx, "client ServerLogin Send err:%+v", err)
 		return
 	}
@@ -75,5 +83,7 @@ func (client *Client) onResponseServerHeartbeat(ctx context.Context, req *Server
 		client.logger.Warningf(ctx, "onResponseServerHeartbeat err:%v", err)
 		return
 	}
-	client.conn.Heartbeat = gtime.Timestamp()
+	if conn := client.currentConn(); conn != nil {
+		conn.Heartbeat = gtime.Timestamp()
+	}
 }

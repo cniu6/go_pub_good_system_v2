@@ -8,15 +8,15 @@ package tcp_test
 import (
 	"context"
 	"fmt"
-	"github.com/gogf/gf/v2/os/gctx"
-	"github.com/gogf/gf/v2/test/gtest"
-	"hotgo/internal/library/network/tcp"
+	"net"
 	"os"
+	"sync"
 	"testing"
 	"time"
-)
 
-var T *testing.T // 声明一个全局的 *testing.T 变量
+	"github.com/gogf/gf/v2/os/gctx"
+	"hotgo/internal/library/network/tcp"
+)
 
 type TestMsgReq struct {
 	Name string `json:"name"`
@@ -24,6 +24,7 @@ type TestMsgReq struct {
 
 type TestMsgRes struct {
 	tcp.ServerRes
+	Message string `json:"message"`
 }
 
 type TestRPCMsgReq struct {
@@ -32,106 +33,185 @@ type TestRPCMsgReq struct {
 
 type TestRPCMsgRes struct {
 	tcp.ServerRes
+	Message string `json:"message"`
 }
 
-func onTestMsg(ctx context.Context, req *TestMsgReq) {
-	fmt.Printf("服务器收到消息 ==> onTestMsg:%+v\n", req)
-	conn := tcp.ConnFromCtx(ctx)
-	gtest.C(T, func(t *gtest.T) {
-		t.AssertNE(conn, nil)
-	})
+const tcpIntegrationTimeout = 10 * time.Second
 
-	res := new(TestMsgRes)
-	res.Message = fmt.Sprintf("你的名字：%v", req.Name)
-	conn.Send(ctx, res)
+type tcpTestServer struct {
+	server     *tcp.Server
+	address    string
+	listenDone chan struct{}
+	listenErr  error
+	closeOnce  sync.Once
 }
 
-func onResponseTestMsg(ctx context.Context, req *TestMsgRes) {
-	fmt.Printf("客户端收到响应消息 ==> TestMsgRes:%+v\n", req)
-	err := req.GetError()
-	gtest.C(T, func(t *gtest.T) {
-		t.AssertNil(err)
+// reserveLoopbackAddr obtains an OS-assigned loopback port. The listener is
+// closed immediately because HotGo's TCP server creates its own listener.
+func reserveLoopbackAddr(t *testing.T) string {
+	t.Helper()
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatalf("reserve loopback address: %v", err)
+	}
+	address := ln.Addr().String()
+	if err = ln.Close(); err != nil {
+		t.Fatalf("release reserved loopback address: %v", err)
+	}
+	return address
+}
+
+func startTCPTestServer(t *testing.T, address string, msgReceived chan<- *TestMsgReq) *tcpTestServer {
+	t.Helper()
+
+	ts := &tcpTestServer{
+		address:    address,
+		listenDone: make(chan struct{}),
+	}
+	ts.server = tcp.NewServer(&tcp.ServerConfig{
+		Name: "hotgo-acceptance",
+		Addr: address,
+	})
+	ts.server.RegisterRouter(func(ctx context.Context, req *TestMsgReq) {
+		conn := tcp.ConnFromCtx(ctx)
+		if conn == nil {
+			select {
+			case msgReceived <- nil:
+			default:
+			}
+			return
+		}
+		select {
+		case msgReceived <- req:
+		default:
+		}
+		res := &TestMsgRes{Message: fmt.Sprintf("你的名字：%v", req.Name)}
+		res.SetCode()
+		_ = conn.Send(ctx, res)
+	})
+	ts.server.RegisterRPCRouter(func(_ context.Context, req *TestRPCMsgReq) (*TestRPCMsgRes, error) {
+		res := &TestRPCMsgRes{Message: fmt.Sprintf("你的名字：%v", req.Name)}
+		res.SetCode()
+		return res, nil
+	})
+
+	go func() {
+		ts.listenErr = ts.server.Listen()
+		close(ts.listenDone)
+	}()
+	return ts
+}
+
+// waitForListener dials until the production server accepts a connection; it
+// does not use a fixed port and does not treat a sleep as readiness.
+func (ts *tcpTestServer) waitForListener(t *testing.T) {
+	t.Helper()
+
+	deadline := time.Now().Add(tcpIntegrationTimeout)
+	var lastErr error
+	for time.Now().Before(deadline) {
+		conn, err := net.DialTimeout("tcp", ts.address, time.Second)
+		if err == nil {
+			_ = conn.Close()
+			return
+		}
+		lastErr = err
+		select {
+		case <-ts.listenDone:
+			t.Fatalf("TCP server at %s stopped before accepting connections: %v", ts.address, ts.listenErr)
+		case <-time.After(10 * time.Millisecond):
+		}
+	}
+	t.Fatalf("TCP server at %s did not accept a connection within %s: %v", ts.address, tcpIntegrationTimeout, lastErr)
+}
+
+func (ts *tcpTestServer) Close() {
+	ts.closeOnce.Do(func() {
+		ts.server.Close()
+		<-ts.listenDone
 	})
 }
 
-func onTestRPCMsg(ctx context.Context, req *TestRPCMsgReq) (res *TestRPCMsgRes, err error) {
-	fmt.Printf("服务器收到消息 ==> onTestRPCMsg:%+v\n", req)
-	res = new(TestRPCMsgRes)
-	res.Message = fmt.Sprintf("你的名字：%v", req.Name)
-	return
-}
+func waitForClientConn(t *testing.T, client *tcp.Client) *tcp.Conn {
+	t.Helper()
 
-func startTCPServer() {
-	serv := tcp.NewServer(&tcp.ServerConfig{
-		Name: "hotgo",
-		Addr: ":8002",
-	})
-
-	// 注册路由
-	serv.RegisterRouter(
-		onTestMsg,
-	)
-
-	// 注册RPC路由
-	serv.RegisterRPCRouter(
-		onTestRPCMsg,
-	)
-
-	// 服务监听
-	err := serv.Listen()
-	gtest.C(T, func(t *gtest.T) {
-		t.AssertNil(err)
-	})
+	deadline := time.Now().Add(tcpIntegrationTimeout)
+	for time.Now().Before(deadline) {
+		if conn := client.Conn(); conn != nil {
+			return conn
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	t.Fatalf("TCP client did not establish a connection within %s", tcpIntegrationTimeout)
+	return nil
 }
 
 // 一个基本的消息收发
 func TestSendMsg(t *testing.T) {
 	if os.Getenv("HOTGO_TCP_INTEGRATION") != "1" {
-		t.Skip("set HOTGO_TCP_INTEGRATION=1 to run the fixed-port TCP integration example")
+		t.Skip("set HOTGO_TCP_INTEGRATION=1 to run the TCP integration example")
 	}
-	T = t
-	go startTCPServer()
+
+	msgReceived := make(chan *TestMsgReq, 1)
+	pushResponse := make(chan *TestMsgRes, 1)
+	ts := startTCPTestServer(t, reserveLoopbackAddr(t), msgReceived)
+	defer ts.Close()
+	ts.waitForListener(t)
 
 	ctx := gctx.New()
 	client := tcp.NewClient(&tcp.ClientConfig{
-		Addr: "127.0.0.1:8002",
+		Addr:            ts.address,
+		Timeout:         tcpIntegrationTimeout,
+		ConnectInterval: 100 * time.Millisecond,
+		MaxConnectCount: 1,
 	})
-
-	// 注册路由
-	client.RegisterRouter(
-		onResponseTestMsg,
-	)
-
-	go func() {
-		err := client.Start()
-		gtest.C(T, func(t *gtest.T) {
-			t.AssertNil(err)
-		})
-	}()
-
-	// 确保服务都启动完成
-	time.Sleep(time.Second * 1)
-
-	// 拿到客户端的连接
-	conn := client.Conn()
-	gtest.C(T, func(t *gtest.T) {
-		t.AssertNE(conn, nil)
+	client.RegisterRouter(func(_ context.Context, res *TestMsgRes) {
+		select {
+		case pushResponse <- res:
+		default:
+		}
 	})
+	defer client.Stop()
 
-	// 向服务器发送tcp消息，不会阻塞程序执行
-	err := conn.Send(ctx, &TestMsgReq{Name: "Tom"})
-	gtest.C(T, func(t *gtest.T) {
-		t.AssertNil(err)
-	})
+	if err := client.Start(); err != nil {
+		t.Fatalf("start TCP client: %v", err)
+	}
+	conn := waitForClientConn(t, client)
 
-	// 向服务器发送rpc消息，会等待服务器响应结果，直到拿到结果或响应超时才会继续
-	var res TestRPCMsgRes
-	if err = conn.RequestScan(ctx, &TestRPCMsgReq{Name: "Tony"}, &res); err != nil {
-		gtest.C(T, func(t *gtest.T) {
-			t.AssertNil(err)
-		})
+	if err := conn.Send(ctx, &TestMsgReq{Name: "Tom"}); err != nil {
+		t.Fatalf("send TCP message: %v", err)
+	}
+	select {
+	case req := <-msgReceived:
+		if req == nil {
+			t.Fatal("server received a message without a connection context")
+		}
+		if req.Name != "Tom" {
+			t.Fatalf("server received name = %q, want Tom", req.Name)
+		}
+	case <-time.After(tcpIntegrationTimeout):
+		t.Fatal("timed out waiting for the server to receive the pushed message")
+	}
+	select {
+	case res := <-pushResponse:
+		if err := res.GetError(); err != nil {
+			t.Errorf("push response error: %v", err)
+		}
+		if want := "你的名字：Tom"; res.Message != want {
+			t.Errorf("push response message = %q, want %q", res.Message, want)
+		}
+	case <-time.After(tcpIntegrationTimeout):
+		t.Fatal("timed out waiting for the push response")
 	}
 
-	fmt.Printf("客户端收到RPC消息响应 ==> TestRPCMsgRes:%+v\n", res)
-	time.Sleep(time.Second * 1)
+	var res TestRPCMsgRes
+	if err := conn.RequestScan(ctx, &TestRPCMsgReq{Name: "Tony"}, &res); err != nil {
+		t.Fatalf("RPC request failed: %v", err)
+	}
+	if err := res.GetError(); err != nil {
+		t.Errorf("RPC response error: %v", err)
+	}
+	if want := "你的名字：Tony"; res.Message != want {
+		t.Errorf("RPC response message = %q, want %q", res.Message, want)
+	}
 }

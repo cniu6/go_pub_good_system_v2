@@ -9,8 +9,11 @@ package payin
 
 import (
 	"context"
+	"github.com/gogf/gf/v2/errors/gerror"
 	"hotgo/internal/model/entity"
 	"hotgo/internal/model/input/form"
+	"hotgo/utility/convert"
+	"strings"
 
 	"github.com/gogf/gf/v2/os/gtime"
 )
@@ -24,11 +27,16 @@ type PayRefundInp struct {
 }
 
 func (in *PayRefundInp) Filter(ctx context.Context) (err error) {
-	return
+	if strings.TrimSpace(in.OrderSn) == "" {
+		return gerror.New("业务订单号不能为空")
+	}
+	_, err = convert.YuanToFen(in.RefundMoney)
+	return err
 }
 
 type PayRefundModel struct {
 	entity.PayRefund
+	Rejected bool `json:"-"` // 已确认未退款，调用方才可安全回退本地余额
 }
 
 // PayRefundListInp 获取资产变动列表

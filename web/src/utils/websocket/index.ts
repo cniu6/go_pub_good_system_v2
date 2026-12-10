@@ -1,3 +1,4 @@
+import { watch } from 'vue';
 import { SocketEnum } from '@/enums/socketEnum';
 import { useUserStoreWidthOut } from '@/store/modules/user';
 import { isJsonString } from '@/utils/is';
@@ -13,8 +14,8 @@ export interface WebSocketMessage {
 
 type WebSocketMessageHandler = (message: WebSocketMessage) => void;
 
-let socket: WebSocket;
-let isActive: boolean;
+let socket: WebSocket | undefined;
+let isActive = false;
 const messageHandler = new Map<string, WebSocketMessageHandler>();
 
 export default () => {
@@ -32,15 +33,13 @@ export default () => {
       const self = this;
       clearTimeout(this.timeoutObj);
       clearTimeout(this.serverTimeoutObj);
+      const current = socket;
+      if (!current || current.readyState !== WebSocket.OPEN) return;
       this.timeoutObj = setTimeout(function () {
-        socket.send(
-          JSON.stringify({
-            event: SocketEnum.EventPing,
-          })
-        );
+        if (current !== socket || current.readyState !== WebSocket.OPEN) return;
+        current.send(JSON.stringify({ event: SocketEnum.EventPing }));
         self.serverTimeoutObj = setTimeout(function () {
-          console.log('[WebSocket] 关闭服务');
-          socket.close();
+          current.close();
         }, self.timeout);
       }, this.timeout);
     },
@@ -52,11 +51,7 @@ export default () => {
   const createSocket = () => {
     console.log('[WebSocket] createSocket...');
     const wsAddr = useUserStore.config?.wsAddr;
-    if (!useUserStore.token || !wsAddr) {
-      console.error('[WebSocket] 登录或连接配置尚未就绪，稍后重试...');
-      resetReconnect();
-      return;
-    }
+    if (!useUserStore.token || !wsAddr) return;
     try {
       // 站内地址继承浏览器看到的协议和端口，不受代理到 Go 的内部 HTTP 连接影响。
       const url = new URL(wsAddr, window.location.origin);
@@ -84,8 +79,7 @@ export default () => {
   };
 
   const reconnect = () => {
-    console.log('[WebSocket] lockReconnect:' + lockReconnect);
-    if (lockReconnect) return;
+    if (!useUserStore.token || !useUserStore.config?.wsAddr || lockReconnect) return;
     lockReconnect = true;
     clearTimeout(timer);
     timer = setTimeout(() => {
@@ -94,13 +88,17 @@ export default () => {
   };
 
   const init = () => {
-    socket.onopen = function (_) {
+    const current = socket;
+    if (!current) return;
+    current.onopen = function (_) {
+      if (current !== socket) return;
       console.log('[WebSocket] 已连接');
       heartCheck.reset().start();
       isActive = true;
     };
 
-    socket.onmessage = function (event) {
+    current.onmessage = function (event) {
+      if (current !== socket) return;
       isActive = true;
       // console.log('WebSocket:收到一条消息', event.data);
 
@@ -115,13 +113,15 @@ export default () => {
       onMessage(message);
     };
 
-    socket.onerror = function (_) {
+    current.onerror = function (_) {
+      if (current !== socket) return;
       console.log('[WebSocket] 发生错误');
       reconnect();
       isActive = false;
     };
 
-    socket.onclose = function (_) {
+    current.onclose = function (_) {
+      if (current !== socket) return;
       console.log('[WebSocket] 已关闭');
       heartCheck.reset();
       reconnect();
@@ -129,13 +129,32 @@ export default () => {
     };
 
     window.onbeforeunload = function () {
-      socket.close();
+      current.close();
       isActive = false;
     };
   };
 
-  createSocket();
   registerGlobalMessage();
+  watch(
+    [() => useUserStore.token, () => useUserStore.config?.wsAddr],
+    ([token, address]) => {
+      clearTimeout(timer);
+      lockReconnect = false;
+      heartCheck.reset();
+      const previous = socket;
+      socket = undefined;
+      isActive = false;
+      if (previous) {
+        previous.onopen = null;
+        previous.onmessage = null;
+        previous.onerror = null;
+        previous.onclose = null;
+        previous.close();
+      }
+      if (token && address) createSocket();
+    },
+    { immediate: true }
+  );
 };
 
 function onMessage(message: WebSocketMessage) {
@@ -154,31 +173,35 @@ function onMessage(message: WebSocketMessage) {
 
 // 发送消息
 export function sendMsg(event: string, data: any = null, isRetry = true) {
-  if (socket === undefined || !isActive) {
-    if (!isRetry) {
-      console.log('[WebSocket] 连接异常，发送失败！');
-      return;
-    }
-    console.log('[WebSocket] 连接异常，等待重试..');
-    setTimeout(() => {
-      sendMsg(event, data);
-    }, 200);
+  const userStore = useUserStoreWidthOut();
+  const sessionToken = userStore.token;
+  if (!sessionToken) return;
+  let payload: string;
+  try {
+    payload = JSON.stringify({ event, data });
+  } catch {
+    console.warn('[WebSocket] 消息无法序列化，已取消发送');
     return;
   }
-
-  try {
-    socket.send(JSON.stringify({ event, data }));
-  } catch (err: any) {
-    console.log('[WebSocket] 发送消息失败，err：', err.message);
-    if (!isRetry) {
-      return;
+  let attempts = 0;
+  const send = () => {
+    // 旧会话的待发消息不能在重新登录后交给另一个账号的连接。
+    if (userStore.token !== sessionToken) return;
+    if (socket?.readyState === WebSocket.OPEN && isActive) {
+      try {
+        socket.send(payload);
+        return;
+      } catch {
+        // 连接可能刚好关闭，按相同会话进行有界重试。
+      }
     }
-
-    console.log('[WebSocket] 等待重试..');
-    setTimeout(() => {
-      sendMsg(event, data);
-    }, 100);
-  }
+    if (isRetry && attempts++ < 60) {
+      setTimeout(send, 200);
+    } else {
+      console.warn('[WebSocket] 连接不可用，已停止重试');
+    }
+  };
+  send();
 }
 
 // 添加消息处理

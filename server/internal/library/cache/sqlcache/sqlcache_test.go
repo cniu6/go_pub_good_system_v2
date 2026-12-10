@@ -3,6 +3,7 @@ package sqlcache
 import (
 	"context"
 	"encoding/json"
+	"net"
 	"os"
 	"strings"
 	"testing"
@@ -164,6 +165,10 @@ func TestLiveSQLAdapter(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	cfg := db.GetConfig()
+	if ip := net.ParseIP(cfg.Host); ip == nil || !ip.IsLoopback() || !strings.HasPrefix(cfg.Name, "hotgo_cache_acceptance") {
+		t.Fatal("live SQL tests require a dedicated hotgo_cache_acceptance database on loopback")
+	}
 	a := New(db).(*Adapter)
 	ctx := context.Background()
 	if err := a.EnsureTable(ctx); err != nil {
@@ -266,10 +271,11 @@ func TestLiveSQLAdapter(t *testing.T) {
 	}
 
 	if dialect == "mysql" {
-		var collation string
-		if err := db.GetScan(ctx, &collation, "SELECT COLLATION_NAME FROM INFORMATION_SCHEMA.COLUMNS WHERE TABLE_SCHEMA=DATABASE() AND TABLE_NAME=? AND COLUMN_NAME='cache_key'", cacheTable); err != nil {
+		value, err := db.GetValue(ctx, "SELECT COLLATION_NAME FROM INFORMATION_SCHEMA.COLUMNS WHERE TABLE_SCHEMA=DATABASE() AND TABLE_NAME=? AND COLUMN_NAME='cache_key'", cacheTable)
+		if err != nil {
 			t.Fatal(err)
 		}
+		collation := value.String()
 		if !strings.Contains(strings.ToLower(collation), "_bin") && !strings.Contains(strings.ToLower(collation), "cs") {
 			t.Logf("existing %s.cache_key uses %s; new DDL requires utf8mb4_bin, old tables may not distinguish key case", cacheTable, collation)
 		}

@@ -14,15 +14,16 @@ import (
 
 // getCronKey 生成客户端定时任务名称
 func (client *Client) getCronKey(s string) string {
-	if client.conn == nil {
+	conn := client.currentConn()
+	if conn == nil {
 		return fmt.Sprintf("tcp.client_%s:0", s)
 	}
-	return fmt.Sprintf("tcp.client_%s:%d", s, client.conn.CID)
+	return fmt.Sprintf("tcp.client_%s:%d", s, conn.CID)
 }
 
 // stopCron 停止定时任务
 func (client *Client) stopCron() {
-	if client.conn == nil {
+	if client.currentConn() == nil {
 		return
 	}
 	gcron.Remove(client.getCronKey(CronHeartbeatVerify))
@@ -34,10 +35,14 @@ func (client *Client) startCron() {
 	// 心跳超时检查
 	if gcron.Search(client.getCronKey(CronHeartbeatVerify)) == nil {
 		_, _ = gcron.AddSingleton(client.ctx, "@every 600s", func(ctx context.Context) {
-			if client == nil || client.conn == nil {
+			if client == nil {
 				return
 			}
-			if client.conn.Heartbeat < gtime.Timestamp()-HeartbeatTimeout {
+			conn := client.currentConn()
+			if conn == nil {
+				return
+			}
+			if conn.Heartbeat < gtime.Timestamp()-HeartbeatTimeout {
 				client.logger.Debugf(client.ctx, "client heartbeat timeout, about to reconnect..")
 				client.Destroy()
 			}

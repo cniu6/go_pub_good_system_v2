@@ -74,12 +74,18 @@ export function createRouterGuards(router: Router) {
       }
 
       const URI = getNowUrl() + '#' + path;
-      const authorization = await http.request<{ url: string }>({
-        url: '/wechat/authorize',
-        method: 'get',
-        params: { type: 'openId', syncRedirect: URI },
-      });
-      window.location.assign(authorization.url);
+      try {
+        const authorization = await http.request<{ url: string }>({
+          url: '/wechat/authorize',
+          method: 'get',
+          params: { type: 'openId', syncRedirect: URI },
+        });
+        window.location.assign(authorization.url);
+      } catch {
+        // HTTP 客户端已提示错误，取消导航并结束加载，允许用户重试。
+        Loading && Loading.error();
+        next(false);
+      }
       return;
     }
 

@@ -284,6 +284,7 @@ export const http = createAxios();
 
 // 导出使用统一 HTTP 客户端携带请求头，不把登录令牌写入下载 URL。
 export const jumpExport = async function (url: string, params = {}) {
+  let responseHandled = false;
   try {
     const response = await http.request<AxiosResponse<Blob>>(
       { url, method: 'GET', params: delNullProperty(params), responseType: 'blob' },
@@ -291,6 +292,7 @@ export const jumpExport = async function (url: string, params = {}) {
     );
     if (response.data.type.toLowerCase().includes('json')) {
       const data = JSON.parse(await response.data.text());
+      responseHandled = true;
       transform.transformRequestData?.(
         { ...response, data },
         { isTransformResponse: true, isShowMessage: false }
@@ -301,7 +303,7 @@ export const jumpExport = async function (url: string, params = {}) {
     downloadByBlob(response.data, getDownloadFileName(disposition));
   } catch (error) {
     const message = error instanceof Error ? error.message : '导出失败，请稍后重试';
-    window['$message']?.error(message);
+    if (!responseHandled) window['$message']?.error(message);
   }
 };
 

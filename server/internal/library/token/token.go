@@ -507,17 +507,15 @@ func parseLoginUser(r *ghttp.Request) (claims *Claims, tk *Token, tokenKey strin
 		return
 	}
 
-	if err = tkVal.Scan(&tk); err != nil {
+	// 内存适配器可能返回缓存中的同一个 *Token；解码到独立结构体，
+	// 避免只读校验补齐兼容字段时改写共享对象。
+	var snapshot Token
+	if err = tkVal.Scan(&snapshot); err != nil {
 		g.Log().Debugf(ctx, "token scan err:%+v", err)
 		err = errorLogin
 		return
 	}
-
-	if tk == nil {
-		g.Log().Debugf(ctx, "token = nil")
-		err = errorLogin
-		return
-	}
+	tk = &snapshot
 
 	if tk.ExpireAt <= gtime.Now().Unix() {
 		g.Log().Debugf(ctx, "token expired.")

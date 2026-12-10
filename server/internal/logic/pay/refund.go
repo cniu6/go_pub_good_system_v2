@@ -21,6 +21,8 @@ import (
 	"hotgo/internal/service"
 	"hotgo/utility/convert"
 	"hotgo/utility/excel"
+	"hotgo/utility/validate"
+	"math"
 
 	"github.com/gogf/gf/v2/encoding/gjson"
 	"github.com/gogf/gf/v2/errors/gerror"
@@ -51,6 +53,14 @@ func (s *sPayRefund) Model(ctx context.Context, option ...*handler.Option) *gdb.
 
 // Refund 订单退款
 func (s *sPayRefund) Refund(ctx context.Context, in *payin.PayRefundInp) (res *payin.PayRefundModel, err error) {
+	return s.refund(ctx, in, payment.New)
+}
+
+func (s *sPayRefund) refund(ctx context.Context, in *payin.PayRefundInp, newClient func(...string) payment.PayClient) (res *payin.PayRefundModel, err error) {
+	res = &payin.PayRefundModel{Rejected: true}
+	if err = validate.PreFilter(ctx, in); err != nil {
+		return
+	}
 	var models *entity.PayLog
 	if err = service.Pay().Model(ctx).Where(dao.PayLog.Columns().OrderSn, in.OrderSn).Scan(&models); err != nil {
 		return
@@ -67,16 +77,14 @@ func (s *sPayRefund) Refund(ctx context.Context, in *payin.PayRefundInp) (res *p
 	}
 
 	if models.IsRefund != consts.RefundStatusNo {
-		err = gerror.Newf("业务订单号[%v]退款已被处理，请勿重复操作", in.OrderSn)
+		res.Rejected = false
+		err = gerror.Newf("业务订单号[%v]退款已被处理或结果待核对，请勿重复操作", in.OrderSn)
 		return
 	}
 
-	// 退款金额校验，防止超额退款
+	// 不能把已确认的零实付金额当作缺失值，再回退到订单总金额退款。
 	refundLimit := models.ActualAmount
-	if refundLimit <= 0 {
-		refundLimit = models.PayAmount
-	}
-	if in.RefundMoney <= 0 || in.RefundMoney > refundLimit {
+	if math.IsNaN(refundLimit) || math.IsInf(refundLimit, 0) || refundLimit <= 0 || in.RefundMoney > refundLimit {
 		err = gerror.Newf("退款金额[%v]不合法，应大于0且不超过实付金额[%v]", in.RefundMoney, refundLimit)
 		return
 	}
@@ -89,13 +97,14 @@ func (s *sPayRefund) Refund(ctx context.Context, in *payin.PayRefundInp) (res *p
 
 	refundSn := payment.GenRefundSn(ctx)
 
-	// 先原子占位退款标记，防止并发请求同时通过"未退款"检查而向三方重复发起退款
+	// 从占位开始，写入结果或三方响应不明确时都不能自动恢复余额。
+	res.Rejected = false
 	result, err := dao.PayLog.Ctx(ctx).
 		Where(dao.PayLog.Columns().Id, models.Id).
 		Where(dao.PayLog.Columns().IsRefund, consts.RefundStatusNo).
 		Data(g.Map{
 			dao.PayLog.Columns().RefundSn: refundSn,
-			dao.PayLog.Columns().IsRefund: consts.RefundStatusAgree,
+			dao.PayLog.Columns().IsRefund: consts.RefundStatusApply,
 			dao.PayLog.Columns().TraceIds: gjson.New(traceIds),
 		}).
 		Update()
@@ -121,11 +130,35 @@ func (s *sPayRefund) Refund(ctx context.Context, in *payin.PayRefundInp) (res *p
 		RefundSn:    refundSn,
 	}
 
-	if _, err = payment.New(models.PayType).Refund(ctx, req); err != nil {
-		_, _ = dao.PayLog.Ctx(ctx).WherePri(models.Id).Data(g.Map{
-			dao.PayLog.Columns().IsRefund: consts.RefundStatusNo,
-			dao.PayLog.Columns().RefundSn: "",
-		}).Update()
+	outcome, refundErr := newClient(models.PayType).Refund(ctx, req)
+	if refundErr == nil && (outcome == nil || outcome.Rejected) {
+		err = gerror.New("支付平台未返回明确的退款成功结果，已保留退款中状态，请核对后处理")
+		return
+	}
+	if refundErr != nil {
+		if outcome == nil || !outcome.Rejected {
+			err = gerror.Wrap(refundErr, "退款结果未确认，已保留退款中状态，请核对支付平台后处理")
+			return
+		}
+		rollback, rollbackErr := dao.PayLog.Ctx(ctx).
+			WherePri(models.Id).
+			Where(dao.PayLog.Columns().RefundSn, refundSn).
+			Where(dao.PayLog.Columns().IsRefund, consts.RefundStatusApply).
+			Data(g.Map{
+				dao.PayLog.Columns().IsRefund: consts.RefundStatusNo,
+				dao.PayLog.Columns().RefundSn: "",
+			}).Update()
+		if rollbackErr != nil {
+			err = gerror.Wrap(rollbackErr, "退款未提交，但本地退款标记恢复失败，请人工核对")
+			return
+		}
+		affected, rollbackErr := rollback.RowsAffected()
+		if rollbackErr != nil || affected != 1 {
+			err = gerror.New("退款标记已变化，请人工核对后处理")
+			return
+		}
+		res.Rejected = true
+		err = refundErr
 		return
 	}
 
@@ -143,10 +176,31 @@ func (s *sPayRefund) Refund(ctx context.Context, in *payin.PayRefundInp) (res *p
 		Status:        consts.RefundStatusAgree,
 	}
 
-	// 创建退款记录
-	if _, err = s.Model(ctx).Data(data).OmitEmptyData().Insert(); err != nil {
+	// 平台受理后，本地退款记录与完成标记一起提交；失败时保留占位，不能返还余额。
+	err = dao.PayLog.Transaction(ctx, func(ctx context.Context, _ gdb.TX) error {
+		result, updateErr := dao.PayLog.Ctx(ctx).
+			WherePri(models.Id).
+			Where(dao.PayLog.Columns().RefundSn, refundSn).
+			Where(dao.PayLog.Columns().IsRefund, consts.RefundStatusApply).
+			Data(g.Map{dao.PayLog.Columns().IsRefund: consts.RefundStatusAgree}).Update()
+		if updateErr != nil {
+			return updateErr
+		}
+		affected, updateErr := result.RowsAffected()
+		if updateErr != nil {
+			return updateErr
+		}
+		if affected != 1 {
+			return gerror.New("退款标记已变化，无法确认本地退款记录")
+		}
+		_, insertErr := s.Model(ctx).Data(data).OmitEmptyData().Insert()
+		return insertErr
+	})
+	if err != nil {
+		err = gerror.Wrap(err, "支付平台已受理退款，但本地记录未完成，请人工核对，勿重复退款")
 		return
 	}
+	res.PayRefund = *data
 	return
 }
 

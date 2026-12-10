@@ -5,6 +5,7 @@ import (
 
 	v1 "hotgo/api/api/pay/v1"
 	"hotgo/internal/consts"
+	"hotgo/internal/library/location"
 	"hotgo/internal/model/input/payin"
 	"hotgo/internal/service"
 
@@ -12,7 +13,7 @@ import (
 )
 
 func (c *ControllerV1) NotifyQQPay(ctx context.Context, req *v1.NotifyQQPayReq) (res *v1.NotifyQQPayRes, err error) {
-	if _, err = service.Pay().Notify(ctx, &payin.PayNotifyInp{PayType: consts.PayTypeQQPay}); err != nil {
+	if _, err = service.Pay().Notify(ctx, &payin.PayNotifyInp{PayType: consts.PayTypeQQPay, ClientIP: location.GetClientIp(g.RequestFromCtx(ctx))}); err != nil {
 		return
 	}
 

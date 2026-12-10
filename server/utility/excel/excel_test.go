@@ -1,6 +1,7 @@
 package excel
 
 import (
+	"strings"
 	"testing"
 
 	"github.com/xuri/excelize/v2"
@@ -17,7 +18,8 @@ func TestSafeSheetName(t *testing.T) {
 		{"空串", "", "Sheet1"},
 		{"首尾单引号", "'报表'", "报表"},
 		{"只有单引号", "''", "Sheet1"},
-		{"emoji 按字符计数", "😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀", "😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀"},
+		{"emoji 按 UTF-16 计数", strings.Repeat("😀", 32), strings.Repeat("😀", 15)},
+		{"混合字符不截断代理对", strings.Repeat("😀", 15) + "AB", strings.Repeat("😀", 15) + "A"},
 		{"短名原样", "登录日志", "登录日志"},
 	}
 	for _, c := range cases {

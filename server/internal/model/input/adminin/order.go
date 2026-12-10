@@ -15,6 +15,7 @@ import (
 	"hotgo/internal/model/entity"
 	"hotgo/internal/model/input/form"
 	"hotgo/internal/model/input/payin"
+	"hotgo/utility/convert"
 )
 
 // OrderAcceptRefundInp 受理申请退款
@@ -26,7 +27,7 @@ type OrderAcceptRefundInp struct {
 }
 
 func (in *OrderAcceptRefundInp) Filter(ctx context.Context) (err error) {
-	if !dict.HasOptionKey(consts.OrderStatusOptions, in.Status) {
+	if !dict.HasOptionKey(consts.OrderAcceptRefundOptions, in.Status) {
 		err = gerror.Newf("订单状态不正确")
 		return
 	}
@@ -64,8 +65,9 @@ type OrderCreateInp struct {
 	ReturnUrl string  `json:"returnUrl"      dc:"买家付款成功跳转地址"`
 }
 
-func (in *OrderCreateInp) Filter(ctx context.Context) (err error) {
-	return
+func (in *OrderCreateInp) Filter(ctx context.Context) error {
+	_, err := convert.YuanToFen(in.Money)
+	return err
 }
 
 type OrderCreateModel struct {
@@ -78,9 +80,13 @@ type OrderEditInp struct {
 }
 
 func (in *OrderEditInp) Filter(ctx context.Context) (err error) {
-	// 创建订单的金额、收款人会在创建时同步生成三方支付单。
-	// 编辑接口仅面向后台有权限的管理员做调整，且不允许把已生成支付单的订单改成不一致的金额/收款人。
-	return
+	if in.Id < 0 || in.Status < 0 {
+		return gerror.New("订单 ID 或状态不合法")
+	}
+	if in.Id == 0 || in.Money != 0 {
+		_, err = convert.YuanToFen(in.Money)
+	}
+	return err
 }
 
 type OrderEditModel struct{}
@@ -151,8 +157,11 @@ type OrderStatusInp struct {
 	Status int   `json:"status"                   dc:"状态"`
 }
 
-func (in *OrderStatusInp) Filter(ctx context.Context) (err error) {
-	return
+func (in *OrderStatusInp) Filter(ctx context.Context) error {
+	if in.Id <= 0 || in.Status <= 0 || !dict.HasOptionKey(consts.OrderStatusOptions, in.Status) {
+		return gerror.New("订单 ID 或状态不合法")
+	}
+	return nil
 }
 
 type OrderStatusModel struct{}

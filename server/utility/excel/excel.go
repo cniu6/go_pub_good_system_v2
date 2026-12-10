@@ -265,8 +265,18 @@ func safeSheetName(name string) string {
 		}
 		return r
 	}, name)
-	if runes := []rune(name); len(runes) > 31 {
-		name = string(runes[:31])
+	// Excel 按 UTF-16 代码单元限制长度；emoji 等非 BMP 字符占两个单元。
+	units := 0
+	for index, r := range name {
+		width := 1
+		if r > 0xffff {
+			width = 2
+		}
+		if units+width > 31 {
+			name = name[:index]
+			break
+		}
+		units += width
 	}
 	// excelize 不允许首尾是单引号
 	name = strings.Trim(name, "'")

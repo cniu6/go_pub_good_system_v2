@@ -531,6 +531,13 @@ func setWithAbsoluteExpiry(ctx context.Context, adapter gcache.Adapter, key stri
 	}); ok {
 		return typed.SetWithExpire(ctx, key, value, expireAt)
 	}
+	if _, redis := adapter.(*gcache.AdapterRedis); redis {
+		// SQL/file 的 UseNumber 解码会产生 json.Number，Redis 客户端不支持直接写入该类型。
+		// 保留十进制原文，不能转 float64 丢失大整数精度。
+		if number, ok := value.(json.Number); ok {
+			value = number.String()
+		}
+	}
 	if expireAt.IsZero() {
 		return adapter.Set(ctx, key, value, 0)
 	}

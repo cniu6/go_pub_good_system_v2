@@ -32,6 +32,7 @@ type Client struct {
 	stopFlag  *gtype.Bool     // 停止标签，停止以后不能重连
 	wg        sync.WaitGroup  // 流程控制
 	mutex     sync.Mutex      // 状态锁
+	connMu    sync.RWMutex    // 当前连接快照锁
 }
 
 // ClientConfig 客户端配置
@@ -101,7 +102,7 @@ func (client *Client) Start() (err error) {
 		return
 	}
 
-	if client.conn != nil {
+	if client.currentConn() != nil {
 		return gerror.New("client is running")
 	}
 
@@ -190,9 +191,10 @@ reconnect:
 		return
 	}
 
-	client.conn = NewConn(conn, client.logger, client.msgParser)
+	tcpConn := NewConn(conn, client.logger, client.msgParser)
+	client.setConn(tcpConn)
 	client.config.ConnectCount = 0
-	client.read()
+	client.read(tcpConn)
 	client.mutex.Unlock()
 
 	client.serverLogin()
@@ -200,16 +202,19 @@ reconnect:
 }
 
 // read
-func (client *Client) read() {
+func (client *Client) read(conn *Conn) {
 	go func() {
 		defer func() {
 			client.Close()
+			if client.IsStop() {
+				return
+			}
 			client.logger.Debugf(client.ctx, "client are about to be reconnected..")
 			time.Sleep(client.config.ConnectInterval)
 			_ = client.Start()
 		}()
 
-		if err := client.conn.Run(); err != nil {
+		if err := conn.Run(); err != nil {
 			client.logger.Debug(client.ctx, err)
 		}
 	}()
@@ -218,20 +223,19 @@ func (client *Client) read() {
 // Close 关闭同服务器的链接
 func (client *Client) Close() {
 	client.mutex.Lock()
-	defer client.mutex.Unlock()
-
 	client.isLogin.Set(false)
 	client.closeFlag.Set(true)
 	// 连接号还在时先停心跳，避免重连后旧任务继续跑
 	client.stopCron()
-	if client.conn != nil {
-		client.conn.Close()
-		client.conn = nil
+	if conn := client.takeConn(); conn != nil {
+		conn.Close()
 	}
-
 	if client.config.CloseEvent != nil {
 		client.config.CloseEvent()
 	}
+	client.mutex.Unlock()
+
+	// connect 需要同一把锁发布连接，必须解锁后再等待它结束。
 	client.wg.Wait()
 }
 
@@ -241,9 +245,8 @@ func (client *Client) Destroy() {
 	defer client.mutex.Unlock()
 
 	client.stopCron()
-	if client.conn != nil {
-		client.conn.Close()
-		client.conn = nil
+	if conn := client.takeConn(); conn != nil {
+		conn.Close()
 	}
 }
 
@@ -284,25 +287,55 @@ func (client *Client) handleRoutineTask(ctx context.Context, task func()) {
 	}
 }
 
+func (client *Client) currentConn() *Conn {
+	client.connMu.RLock()
+	defer client.connMu.RUnlock()
+	return client.conn
+}
+
+func (client *Client) setConn(conn *Conn) {
+	client.connMu.Lock()
+	client.conn = conn
+	client.connMu.Unlock()
+}
+
+// takeConn 原子取出当前连接，使连接关闭和重连不会并发争用同一个快照。
+func (client *Client) takeConn() *Conn {
+	client.connMu.Lock()
+	defer client.connMu.Unlock()
+	conn := client.conn
+	client.conn = nil
+	return conn
+}
+
 // Conn 获取当前连接
 func (client *Client) Conn() *Conn {
-	return client.conn
+	return client.currentConn()
 }
 
 // Send 发送消息
 func (client *Client) Send(ctx context.Context, data interface{}) error {
-	if client.conn == nil {
+	conn := client.currentConn()
+	if conn == nil {
 		return gerror.New("conn is nil")
 	}
-	return client.conn.Send(ctx, data)
+	return conn.Send(ctx, data)
 }
 
 // Request 发送消息并等待响应结果
 func (client *Client) Request(ctx context.Context, data interface{}) (interface{}, error) {
-	return client.conn.Request(ctx, data)
+	conn := client.currentConn()
+	if conn == nil {
+		return nil, gerror.New("conn is nil")
+	}
+	return conn.Request(ctx, data)
 }
 
 // RequestScan 发送消息并等待响应结果，将结果保存在response中
 func (client *Client) RequestScan(ctx context.Context, data, response interface{}) error {
-	return client.conn.RequestScan(ctx, data, response)
+	conn := client.currentConn()
+	if conn == nil {
+		return gerror.New("conn is nil")
+	}
+	return conn.RequestScan(ctx, data, response)
 }

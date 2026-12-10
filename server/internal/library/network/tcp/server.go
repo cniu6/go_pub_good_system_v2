@@ -90,23 +90,26 @@ func (server *Server) accept(conn *gtcp.Conn) {
 // RemoveClient 移除客户端
 func (server *Server) RemoveClient(conn *Conn) {
 	label := server.ClientLabel(conn.Conn)
-	if _, ok := server.clients[label]; ok {
-		server.mutexConns.Lock()
-		delete(server.clients, label)
-		server.mutexConns.Unlock()
-	}
+	server.mutexConns.Lock()
+	delete(server.clients, label)
+	server.mutexConns.Unlock()
 }
 
 // AddClient 添加客户端
 func (server *Server) AddClient(conn *Conn) {
+	label := server.ClientLabel(conn.Conn)
 	server.mutexConns.Lock()
-	server.clients[server.ClientLabel(conn.Conn)] = conn
+	if server.clients != nil {
+		server.clients[label] = conn
+	}
 	server.mutexConns.Unlock()
 }
 
 // AuthClient 认证客户端
 func (server *Server) AuthClient(conn *Conn, auth *AuthMeta) {
 	label := server.ClientLabel(conn.Conn)
+	server.mutexConns.Lock()
+	defer server.mutexConns.Unlock()
 	client, ok := server.clients[label]
 	if !ok {
 		server.logger.Debugf(server.ctx, "authClient client does not exist:%v", label)
@@ -122,6 +125,8 @@ func (server *Server) ClientLabel(conn *gtcp.Conn) string {
 
 // GetClient 获取指定连接
 func (server *Server) GetClient(conn *gtcp.Conn) *Conn {
+	server.mutexConns.Lock()
+	defer server.mutexConns.Unlock()
 	client, ok := server.clients[server.ClientLabel(conn)]
 	if !ok {
 		return nil
@@ -131,7 +136,13 @@ func (server *Server) GetClient(conn *gtcp.Conn) *Conn {
 
 // GetClients 获取所有连接
 func (server *Server) GetClients() map[string]*Conn {
-	return server.clients
+	server.mutexConns.Lock()
+	defer server.mutexConns.Unlock()
+	clients := make(map[string]*Conn, len(server.clients))
+	for label, client := range server.clients {
+		clients[label] = client
+	}
+	return clients
 }
 
 // GetClientById 通过连接ID获取连接
@@ -180,6 +191,8 @@ func (server *Server) GetAppIdOnline(appid string) int {
 
 // GetAllOnline 获取所有在线数量
 func (server *Server) GetAllOnline() int {
+	server.mutexConns.Lock()
+	defer server.mutexConns.Unlock()
 	return len(server.clients)
 }
 

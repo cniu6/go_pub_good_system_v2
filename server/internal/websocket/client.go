@@ -62,31 +62,32 @@ type Client struct {
 	terminalKick  atomic.Bool     // 令牌失效后的终止踢出状态；任何关闭路径都必须先读它
 	authToken     string          // 建连时使用的令牌，仅用于校验身份是否仍有效
 	FirstTime     uint64          // 首次连接时间
-	HeartbeatTime uint64          // 用户上次心跳时间
+	heartbeatTime atomic.Uint64   // 用户上次心跳时间，跨平台保证原子读写及对齐
 	Tags          garray.StrArray // 标签
 	User          *model.Identity // 用户信息
 	context       context.Context // Custom context for internal usage purpose.
-	IP            string          // 客户端IP
-	UserAgent     string          // 用户代理
+	contextOnce   sync.Once
+	IP            string // 客户端IP
+	UserAgent     string // 用户代理
 }
 
 // NewClient 初始化
 func NewClient(r *ghttp.Request, socket *websocket.Conn, firstTime uint64) (client *Client) {
 	client = &Client{
-		Addr:          socket.RemoteAddr().String(),
-		ID:            guid.S(),
-		Socket:        socket,
-		Send:          make(chan *WResponse, 100),
-		SendClose:     false,
-		closeSignal:   make(chan struct{}, 1),
-		done:          make(chan struct{}),
-		authToken:     token.GetAuthorization(r),
-		FirstTime:     firstTime,
-		HeartbeatTime: firstTime,
-		User:          contexts.GetUser(r.Context()),
-		IP:            location.GetClientIp(r),
-		UserAgent:     r.UserAgent(),
+		Addr:        socket.RemoteAddr().String(),
+		ID:          guid.S(),
+		Socket:      socket,
+		Send:        make(chan *WResponse, 100),
+		SendClose:   false,
+		closeSignal: make(chan struct{}, 1),
+		done:        make(chan struct{}),
+		authToken:   token.GetAuthorization(r),
+		FirstTime:   firstTime,
+		User:        contexts.GetUser(r.Context()),
+		IP:          location.GetClientIp(r),
+		UserAgent:   r.UserAgent(),
 	}
+	client.heartbeatTime.Store(firstTime)
 	return
 }
 
@@ -309,20 +310,27 @@ func (c *Client) SendMsg(msg *WResponse) {
 
 // Context is alias for function GetCtx.
 func (c *Client) Context() context.Context {
-	if c.context == nil {
-		c.context = gctx.New()
-	}
+	c.contextOnce.Do(func() {
+		if c.context == nil {
+			c.context = gctx.New()
+		}
+	})
 	return c.context
 }
 
 // Heartbeat 心跳更新
 func (c *Client) Heartbeat(currentTime uint64) {
-	c.HeartbeatTime = currentTime
+	c.heartbeatTime.Store(currentTime)
+}
+
+// GetHeartbeatTime 获取最近一次心跳，监控读取也必须与心跳写入同步。
+func (c *Client) GetHeartbeatTime() uint64 {
+	return c.heartbeatTime.Load()
 }
 
 // IsHeartbeatTimeout 心跳是否超时
 func (c *Client) IsHeartbeatTimeout(currentTime uint64) (timeout bool) {
-	if c.HeartbeatTime+heartbeatExpirationTime <= currentTime {
+	if c.GetHeartbeatTime()+heartbeatExpirationTime <= currentTime {
 		timeout = true
 	}
 	return

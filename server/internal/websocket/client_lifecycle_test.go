@@ -1,6 +1,7 @@
 package websocket
 
 import (
+	"sync"
 	"testing"
 	"time"
 
@@ -29,6 +30,28 @@ func TestWriterClosesWithClosedQueueAndFullUnregister(t *testing.T) {
 	}
 	if !pair.client.isClosed() || clientManager.InClient(pair.client) || len(clientManager.GetUserClient(user.Id)) != 0 {
 		t.Fatal("writer did not close and unregister the connection")
+	}
+}
+
+func TestHeartbeatConcurrentReaders(t *testing.T) {
+	client := &Client{}
+	var workers sync.WaitGroup
+	for i := 0; i < 8; i++ {
+		workers.Add(1)
+		go func() {
+			defer workers.Done()
+			for n := uint64(1); n <= 100; n++ {
+				client.Heartbeat(n)
+				_ = client.GetHeartbeatTime()
+				_ = client.IsHeartbeatTimeout(n)
+				_ = client.Context()
+			}
+		}()
+	}
+	workers.Wait()
+	client.Heartbeat(100)
+	if client.GetHeartbeatTime() != 100 || client.IsHeartbeatTimeout(100) || !client.IsHeartbeatTimeout(100+heartbeatExpirationTime) {
+		t.Fatal("heartbeat timestamp or expiry boundary is incorrect")
 	}
 }
 

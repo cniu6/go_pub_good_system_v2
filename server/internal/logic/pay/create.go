@@ -21,6 +21,7 @@ import (
 	"hotgo/internal/service"
 	"hotgo/utility/validate"
 
+	"github.com/gogf/gf/v2/database/gdb"
 	"github.com/gogf/gf/v2/encoding/gjson"
 	"github.com/gogf/gf/v2/errors/gerror"
 	"github.com/gogf/gf/v2/frame/g"
@@ -29,8 +30,39 @@ import (
 	"github.com/gogf/gf/v2/util/gmeta"
 )
 
+// recordPayment 在向渠道下单前冻结充值订单的金额和收款人，网络请求不占用数据库事务。
+func (s *sPay) recordPayment(ctx context.Context, data *entity.PayLog) error {
+	insert := func(ctx context.Context) error {
+		_, err := s.Model(ctx).Data(data).OmitEmptyData().Insert()
+		return err
+	}
+	if data.OrderGroup != consts.OrderGroupAdminOrder {
+		return insert(ctx)
+	}
+	return dao.PayLog.Transaction(ctx, func(ctx context.Context, _ gdb.TX) error {
+		var order *entity.AdminOrder
+		if err := dao.AdminOrder.Ctx(ctx).Where(dao.AdminOrder.Columns().OrderSn, data.OrderSn).LockUpdate().Scan(&order); err != nil {
+			return err
+		}
+		if order == nil || order.Status != consts.OrderStatusNotPay || order.MemberId != data.MemberId || order.Money != data.PayAmount {
+			return gerror.New("充值订单已变更，请刷新后重新付款")
+		}
+		count, err := dao.PayLog.Ctx(ctx).Where(dao.PayLog.Columns().OrderSn, data.OrderSn).Count()
+		if err != nil {
+			return err
+		}
+		if count > 0 {
+			return gerror.New("充值订单已关联支付记录，请勿重复下单")
+		}
+		return insert(ctx)
+	})
+}
+
 // Create 创建支付订单和日志
 func (s *sPay) Create(ctx context.Context, in payin.PayCreateInp) (res *payin.PayCreateModel, err error) {
+	if err = validate.PreFilter(ctx, &in); err != nil {
+		return
+	}
 	request := ghttp.RequestFromCtx(ctx)
 	if in.TradeType == "" {
 		in.TradeType = payment.AutoTradeType(in.PayType, request.UserAgent())
@@ -93,17 +125,15 @@ func (s *sPay) Create(ctx context.Context, in payin.PayCreateInp) (res *payin.Pa
 		Status:        consts.StatusEnabled,
 	}
 
-	// 创建支付记录
-	if _, err = s.Model(ctx).Data(data).OmitEmptyData().Insert(); err != nil {
+	if err = s.recordPayment(ctx, data); err != nil {
 		return
 	}
 
 	// 创建第三方平台支付订单
 	order, err := payment.New(in.PayType).CreateOrder(ctx, payin.CreateOrderInp{Pay: data})
 	if err != nil {
-		// 三方下单失败，删除支付日志，避免残留无效记录
-		_, _ = s.Model(ctx).Where(dao.PayLog.Columns().OutTradeNo, data.OutTradeNo).Delete()
-		return
+		// 下单请求发出后超时并不能证明渠道未收单。保留商户单号，供迟到通知和对账使用。
+		return nil, gerror.Wrapf(err, "支付单[%s]未确认，请查询订单或核对渠道后再操作", data.OutTradeNo)
 	}
 
 	res = new(payin.PayCreateModel)

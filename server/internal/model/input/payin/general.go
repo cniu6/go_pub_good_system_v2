@@ -61,4 +61,6 @@ type RefundInp struct {
 }
 
 type RefundModel struct {
+	// Rejected 仅在确认未发出退款请求或平台明确拒绝时为 true；超时不代表失败。
+	Rejected bool `json:"-"`
 }

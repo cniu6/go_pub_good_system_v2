@@ -253,7 +253,7 @@ func (manager *ClientManager) ping() {
 	// 定时任务，清理超时连接
 	_, _ = gcron.Add(mctx, "*/30 * * * * *", func(ctx context.Context) {
 		manager.clearTimeoutConnections()
-	})
+	}, heartbeatJobName)
 }
 
 // 管道处理程序

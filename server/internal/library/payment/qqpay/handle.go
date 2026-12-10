@@ -19,6 +19,7 @@ import (
 	"hotgo/internal/model"
 	"hotgo/internal/model/entity"
 	"hotgo/internal/model/input/payin"
+	"hotgo/utility/convert"
 )
 
 func New(config *model.PayConfig) *qqPay {
@@ -33,8 +34,9 @@ type qqPay struct {
 
 // Refund 订单退款
 func (h *qqPay) Refund(ctx context.Context, in payin.RefundInp) (res *payin.RefundModel, err error) {
+	// 请求尚未发出，已确认没有产生退款，允许调用方安全回退本地余额。
 	err = gerror.New("暂不支持QQ支付申请退款，如有疑问请联系管理员")
-	return
+	return &payin.RefundModel{Rejected: true}, err
 }
 
 // Notify 异步通知
@@ -117,6 +119,10 @@ func (h *qqPay) NotifyBindings(data *payin.NotifyModel, pay *entity.PayLog) erro
 
 // CreateOrder 创建订单
 func (h *qqPay) CreateOrder(ctx context.Context, in payin.CreateOrderInp) (res *payin.CreateOrderModel, err error) {
+	totalFen, err := convert.YuanToFen(in.Pay.PayAmount)
+	if err != nil {
+		return nil, err
+	}
 	client := GetClient(h.config)
 
 	switch in.Pay.TradeType {
@@ -130,7 +136,7 @@ func (h *qqPay) CreateOrder(ctx context.Context, in payin.CreateOrderInp) (res *
 			Set("nonce_str", grand.Letters(32)).
 			Set("spbill_create_ip", in.Pay.CreateIp).
 			Set("trade_type", "NATIVE"). // MICROPAY、APP、JSAPI、NATIVE
-			Set("total_fee", int64(in.Pay.PayAmount*100))
+			Set("total_fee", totalFen)
 
 		qqRsp, err := client.UnifiedOrder(ctx, bm)
 		if err != nil {

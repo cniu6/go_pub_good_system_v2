@@ -5,6 +5,7 @@
 - [系统介绍](../../README.md)
 - [环境搭建](start-environment.md)
 - [系统安装](start-installation.md)
+- [验收复现](start-acceptance.md)
 - [生产部署](start-deploy.md)
 - [如何提问](start-questions.md)
 - [常见问题](start-issue.md)

@@ -10,13 +10,15 @@ import (
 	"github.com/gogf/gf/v2/encoding/gjson"
 	"hotgo/internal/model/entity"
 	"hotgo/internal/model/input/form"
+	"hotgo/utility/convert"
 
 	"github.com/gogf/gf/v2/os/gtime"
 )
 
 // PayNotifyInp 异步通知
 type PayNotifyInp struct {
-	PayType string `json:"payType"       description:"支付类型"`
+	PayType  string `json:"payType" description:"支付类型"`
+	ClientIP string `json:"-"`
 }
 
 type PayNotifyModel struct {
@@ -44,6 +46,11 @@ type PayCreateInp struct {
 	TradeType  string      `json:"tradeType"     description:"交易类型"`
 	PayAmount  float64     `json:"payAmount"     description:"支付金额"`
 	ReturnUrl  string      `json:"returnUrl"     description:"买家付款成功跳转地址"`
+}
+
+func (in *PayCreateInp) Filter(ctx context.Context) error {
+	_, err := convert.YuanToFen(in.PayAmount)
+	return err
 }
 
 type PayCreateModel struct {

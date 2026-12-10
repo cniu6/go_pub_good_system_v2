@@ -112,7 +112,7 @@ jaeger:
 	if err := os.WriteFile(filepath.Join(assets, "index.html"), []byte(page), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	server := g.Server(t.Name())
+	server := g.Server(fmt.Sprintf("%s_%d", t.Name(), time.Now().UnixNano()))
 	server.SetAddr("127.0.0.1:0")
 	server.SetDumpRouterMap(false)
 	server.SetServerRoot(root)
