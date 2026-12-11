@@ -112,7 +112,7 @@ func (s *sAdminNotice) Edit(ctx context.Context, in *adminin.NoticeEditInp) (err
 	simple.SafeGo(ctx, func(ctx context.Context) {
 		if in.Type == consts.NoticeTypeLetter {
 			for _, receiverId := range in.Receiver {
-				websocket.SendToUser(receiverId, response)
+				websocket.SendToUser(consts.AppAdmin, receiverId, response)
 			}
 		} else {
 			websocket.SendToAll(response)

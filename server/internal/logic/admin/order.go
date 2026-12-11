@@ -291,7 +291,7 @@ func (s *sAdminOrder) PayNotify(ctx context.Context, in *payin.NotifyCallFuncInp
 	}
 
 	simple.SafeGo(ctx, func(ctx context.Context) {
-		websocket.SendToUser(in.Pay.MemberId, response)
+		websocket.SendToUser(consts.AppAdmin, in.Pay.MemberId, response)
 	})
 	return
 }

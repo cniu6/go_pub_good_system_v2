@@ -86,7 +86,11 @@ func ServiceWithCfg(ctx context.Context, cfg ...genservice.CGenServiceInput) (er
 
 // TableColumns 获取指定表生成字段列表
 func TableColumns(ctx context.Context, in *sysin.GenCodesColumnListInp) (fields []*sysin.GenCodesColumnListModel, err error) {
-	return views.DoTableColumns(ctx, in, GetDaoConfig(in.Name))
+	config, err := GetDaoConfig(in.Name)
+	if err != nil {
+		return nil, err
+	}
+	return views.DoTableColumns(ctx, in, config)
 }
 
 func TableSelects(ctx context.Context, in *sysin.GenCodesSelectsInp) (res *sysin.GenCodesSelectsModel, err error) {
@@ -236,9 +240,13 @@ func Preview(ctx context.Context, in *sysin.GenCodesPreviewInp) (res *sysin.GenC
 
 	switch in.GenType {
 	case consts.GenCodesTypeCurd, consts.GenCodesTypeTree:
+		daoConfig, err := GetDaoConfig(in.DbName)
+		if err != nil {
+			return nil, err
+		}
 		return views.Curd.DoPreview(ctx, &views.CurdPreviewInput{
 			In:        in,
-			DaoConfig: GetDaoConfig(in.DbName),
+			DaoConfig: daoConfig,
 			Config:    genConfig,
 		})
 	case consts.GenCodesTypeQueue:
@@ -260,10 +268,14 @@ func Build(ctx context.Context, in *sysin.GenCodesBuildInp) (err error) {
 	switch in.GenType {
 	case consts.GenCodesTypeCurd, consts.GenCodesTypeTree:
 		pin := &sysin.GenCodesPreviewInp{SysGenCodes: in.SysGenCodes}
+		daoConfig, err := GetDaoConfig(in.DbName)
+		if err != nil {
+			return err
+		}
 		return views.Curd.DoBuild(ctx, &views.CurdBuildInput{
 			PreviewIn: &views.CurdPreviewInput{
 				In:        pin,
-				DaoConfig: GetDaoConfig(in.DbName),
+				DaoConfig: daoConfig,
 				Config:    genConfig,
 			},
 			BeforeEvent: views.CurdBuildEvent{"runDao": Dao},

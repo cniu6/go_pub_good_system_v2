@@ -18,6 +18,7 @@ import (
 	"github.com/gogf/gf/v2/os/gctx"
 	"github.com/gogf/gf/v2/os/gtime"
 	"github.com/gogf/gf/v2/util/gmeta"
+	"github.com/gogf/gf/v2/util/grand"
 	"hotgo/api/admin/common"
 	"hotgo/internal/consts"
 	"hotgo/internal/library/cache"
@@ -40,6 +41,7 @@ type sCommonWechat struct {
 // AuthorizeCallState 微信授权回调参数
 type AuthorizeCallState struct {
 	State        string      `json:"state"         dc:"state"`
+	CacheKey     string      `json:"-"`
 	MemberId     int64       `json:"memberId"      dc:"管理员ID"`
 	Type         string      `json:"type"          dc:"授权类型"`
 	SyncRedirect string      `json:"syncRedirect"  dc:"同步跳转地址"`
@@ -70,7 +72,8 @@ func (s *sCommonWechat) Authorize(ctx context.Context, in *commonin.WechatAuthor
 		path        = gmeta.Get(common.WechatAuthorizeCallReq{}, "path").String()
 		redirectUri = basic.Domain + prefix + path
 		memberId    = contexts.GetUserId(ctx)
-		state       = s.GetCacheKey(in.Type, token.GetAuthKey(in.Authorization))
+		cacheKey    string
+		state       string
 		scope       string
 	)
 
@@ -78,6 +81,8 @@ func (s *sCommonWechat) Authorize(ctx context.Context, in *commonin.WechatAuthor
 		err = gerror.New("获取用户信息失败！")
 		return
 	}
+	cacheKey = s.GetCacheKey(in.Type, token.GetAuthKey(in.Authorization))
+	state = grand.S(32)
 
 	switch in.Type {
 	case consts.WechatAuthorizeOpenId: // 设置openid
@@ -102,6 +107,7 @@ func (s *sCommonWechat) Authorize(ctx context.Context, in *commonin.WechatAuthor
 	s.mu.Lock()
 	s.temp[state] = &AuthorizeCallState{
 		State:        state,
+		CacheKey:     cacheKey,
 		MemberId:     memberId,
 		Type:         in.Type,
 		SyncRedirect: in.SyncRedirect,
@@ -113,19 +119,11 @@ func (s *sCommonWechat) Authorize(ctx context.Context, in *commonin.WechatAuthor
 }
 
 func (s *sCommonWechat) AuthorizeCall(ctx context.Context, in *commonin.WechatAuthorizeCallInp) (res *commonin.WechatAuthorizeCallModel, err error) {
-	s.mu.RLock()
-	data, ok := s.temp[in.State]
-	s.mu.RUnlock()
-	if !ok || data == nil {
+	data, ok := s.takeAuthorizeState(in.State)
+	if !ok || data == nil || data.CacheKey == "" || data.Tick == nil || data.Tick.Before(gtime.Now().Add(-10*time.Minute)) {
 		err = gerror.New("授权无效或已过期，请重试")
 		return
 	}
-
-	defer func() {
-		s.mu.Lock()
-		delete(s.temp, in.State)
-		s.mu.Unlock()
-	}()
 
 	tk, err := wechat.GetUserAccessToken(ctx, in.Code)
 	if err != nil {
@@ -134,7 +132,7 @@ func (s *sCommonWechat) AuthorizeCall(ctx context.Context, in *commonin.WechatAu
 
 	switch data.Type {
 	case consts.WechatAuthorizeOpenId: // 设置openid
-		_ = cache.Instance().Set(ctx, data.State, tk.OpenID, time.Hour*24*7)
+		_ = cache.Instance().Set(ctx, data.CacheKey, tk.OpenID, time.Hour*24*7)
 	case consts.WechatAuthorizeBindLogin: // 绑定微信登录
 		// ...
 	default:
@@ -144,6 +142,19 @@ func (s *sCommonWechat) AuthorizeCall(ctx context.Context, in *commonin.WechatAu
 
 	response.Redirect(g.RequestFromCtx(ctx), data.SyncRedirect)
 	return
+}
+
+func (s *sCommonWechat) takeAuthorizeState(state string) (*AuthorizeCallState, bool) {
+	if state == "" {
+		return nil, false
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	data, ok := s.temp[state]
+	if ok {
+		delete(s.temp, state)
+	}
+	return data, ok
 }
 
 // GetOpenId 从缓存中获取临时openid

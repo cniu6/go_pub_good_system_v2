@@ -7,6 +7,9 @@ package hggen
 
 import (
 	"context"
+	"strings"
+
+	"github.com/gogf/gf/v2/errors/gerror"
 	"github.com/gogf/gf/v2/frame/g"
 	"github.com/gogf/gf/v2/os/gfile"
 	"github.com/gogf/gf/v2/util/gconv"
@@ -59,24 +62,25 @@ func GetServiceConfig() genservice.CGenServiceInput {
 	return inp
 }
 
-func GetDaoConfig(group string) gendao.CGenDaoInput {
-	find := func(group string) g.Map {
-		for _, v := range daoConfig {
-			if v.(g.Map)["group"].(string) == group {
-				return v.(g.Map)
-			}
-		}
-		return nil
+// GetDaoConfig returns only the explicitly configured DAO group.
+// Silently falling back to default can read metadata from one database and generate DAO code for another.
+func GetDaoConfig(group string) (gendao.CGenDaoInput, error) {
+	group = strings.TrimSpace(group)
+	if group == "" {
+		return gendao.CGenDaoInput{}, gerror.New("数据库配置名称不能为空")
 	}
-
-	v := find(group)
-	inp := defaultGenDaoInput
-	if v != nil {
-		if err := gconv.Scan(v, &inp); err != nil {
-			panic(err)
+	for _, v := range daoConfig {
+		item, ok := v.(g.Map)
+		if !ok || gconv.String(item["group"]) != group {
+			continue
 		}
+		inp := defaultGenDaoInput
+		if err := gconv.Scan(item, &inp); err != nil {
+			return gendao.CGenDaoInput{}, gerror.Wrap(err, "读取代码生成数据库配置失败")
+		}
+		return inp, nil
 	}
-	return inp
+	return gendao.CGenDaoInput{}, gerror.Newf("代码生成数据库配置[%s]未配置，请在 config/hack/config.yaml 的 gfcli.gen.dao 中补齐", group)
 }
 
 func InIt(ctx context.Context) {

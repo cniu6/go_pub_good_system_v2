@@ -295,11 +295,11 @@ func (manager *ClientManager) start() {
 				}
 			}
 		case message := <-manager.UserBroadcast:
-			// 用户广播事件
+			// 用户广播事件：应用与用户 ID 必须同时匹配，避免不同应用的同 ID 会话串消息。
 			clients := manager.GetClients()
 
 			for conn := range clients {
-				if conn.User.Id == message.UserID {
+				if userBroadcastMatches(conn, message) {
 					if message.WResponse.Timestamp == 0 {
 						message.WResponse.Timestamp = gtime.Now().Timestamp()
 					}
@@ -324,6 +324,11 @@ func (manager *ClientManager) start() {
 	}
 }
 
+func userBroadcastMatches(client *Client, message *UserWResponse) bool {
+	return client != nil && client.User != nil && message != nil &&
+		client.User.App == message.App && client.User.Id == message.UserID
+}
+
 // SendToAll 发送全部客户端
 func SendToAll(response *WResponse) {
 	clientManager.Broadcast <- response
@@ -338,9 +343,13 @@ func SendToClientID(id string, response *WResponse) {
 	clientManager.ClientBroadcast <- clientRes
 }
 
-// SendToUser 发送单个用户
-func SendToUser(userID int64, response *WResponse) {
+// SendToUser 发送指定应用的单个用户。
+func SendToUser(app string, userID int64, response *WResponse) {
+	if app == "" || userID <= 0 || response == nil {
+		return
+	}
 	userRes := &UserWResponse{
+		App:       app,
 		UserID:    userID,
 		WResponse: response,
 	}

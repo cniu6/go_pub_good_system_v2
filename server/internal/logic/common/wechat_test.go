@@ -1,6 +1,10 @@
 package common
 
-import "testing"
+import (
+	"testing"
+
+	"github.com/gogf/gf/v2/os/gtime"
+)
 
 func TestCheckSyncRedirectRejectsExternalNormalization(t *testing.T) {
 	cases := []struct {
@@ -30,5 +34,26 @@ func TestCheckSyncRedirectRejectsExternalNormalization(t *testing.T) {
 				t.Fatalf("checkSyncRedirect(%q) err=%v, wantErr=%v", tc.redirect, err, tc.wantErr)
 			}
 		})
+	}
+}
+
+func TestTakeAuthorizeStateIsSingleUse(t *testing.T) {
+	service := NewCommonWechat()
+	service.temp["state"] = &AuthorizeCallState{
+		State: "state", CacheKey: "openid-cache", Tick: gtime.Now(),
+	}
+	data, ok := service.takeAuthorizeState("state")
+	if !ok || data.CacheKey != "openid-cache" {
+		t.Fatalf("first state consume: data=%+v ok=%v", data, ok)
+	}
+	if _, ok = service.takeAuthorizeState("state"); ok {
+		t.Fatal("authorization state was accepted more than once")
+	}
+}
+
+func TestTakeAuthorizeStateRejectsEmptyState(t *testing.T) {
+	service := NewCommonWechat()
+	if _, ok := service.takeAuthorizeState(""); ok {
+		t.Fatal("empty authorization state unexpectedly matched")
 	}
 }

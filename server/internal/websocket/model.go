@@ -29,6 +29,7 @@ type TagWResponse struct {
 }
 
 type UserWResponse struct {
+	App       string
 	UserID    int64
 	WResponse *WResponse
 }
