@@ -92,16 +92,22 @@ export function useColumns(propsRef: ComputedRef<BasicTableProps>) {
   function handleActionColumn(propsRef: ComputedRef<BasicTableProps>, columns: BasicColumn[]) {
     const { actionColumn } = unref(propsRef);
     if (!actionColumn) return;
-    if (!columns.find((col) => col.key === 'action')) {
-      if ((actionColumn as any).fixed && (actionColumn as any).fixed === 'left') {
-        columns.unshift({
-          ...(actionColumn as any),
-        });
-      } else {
-        columns.push({
-          ...(actionColumn as any),
-        });
-      }
+
+    // A generated table may legitimately have a business field named `action`.
+    // The operation column must still be appended instead of being mistaken for
+    // that data column. Keep the conventional key when there is no collision.
+    const action = { ...(actionColumn as any) };
+    const requestedKey = action.key || 'action';
+    if (columns.some((column) => column.key === requestedKey)) {
+      action.key = '__hotgo_action__';
+    } else {
+      action.key = requestedKey;
+    }
+
+    if (action.fixed === 'left') {
+      columns.unshift(action);
+    } else {
+      columns.push(action);
     }
   }
 
