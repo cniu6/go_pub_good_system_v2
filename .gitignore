@@ -1,0 +1,13 @@
+*.zip
+.idea
+.user.ini
+.DS_Store
+pull.bat
+push.sh
+/dist
+
+/build
+/server/config/config.yaml
+/server/logs/
+/server/config/storage/cache/
+/server/config/storage/diskqueue/

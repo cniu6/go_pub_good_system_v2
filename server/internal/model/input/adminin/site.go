@@ -1,0 +1,112 @@
+package adminin
+
+import (
+	"context"
+	"github.com/gogf/gf/v2/frame/g"
+	"github.com/gogf/gf/v2/os/gtime"
+	"hotgo/utility/simple"
+)
+
+// RegisterInp 账号注册
+type RegisterInp struct {
+	Username   string `json:"username" v:"required#用户名不能为空" dc:"用户名"`
+	Password   string `json:"password" v:"required#密码不能为空" dc:"密码"`
+	Mobile     string `json:"mobile" v:"required|phone-loose#手机号不能为空|手机号格式不正确" dc:"手机号"`
+	Code       string `json:"code" v:"required#验证码不能为空"  dc:"验证码"`
+	InviteCode string `json:"inviteCode" dc:"邀请码"`
+}
+
+func (in *RegisterInp) Filter(ctx context.Context) (err error) {
+	// 解密密码
+	password, err := simple.DecryptText(in.Password)
+	if err != nil {
+		return err
+	}
+
+	if err = g.Validator().Data(password).Rules("password").Messages("密码长度在6~18之间").Run(ctx); err != nil {
+		return
+	}
+
+	in.Password = password
+	return
+}
+
+// LoginFailCount 登录失败次数
+type LoginFailCount struct {
+	Tag           string `json:"tag"`
+	Count         int    `json:"count"`
+	LastLoginTime int64  `json:"lastLoginTime"`
+}
+
+// LoginModel 统一登录响应
+type LoginModel struct {
+	Id       int64  `json:"id"              dc:"用户ID"`
+	Username string `json:"username"        dc:"用户名"`
+	Token    string `json:"token"           dc:"登录token"`
+	Expires  int64  `json:"expires"         dc:"登录有效期"`
+}
+
+// AccountLoginInp 账号登录
+type AccountLoginInp struct {
+	Username string `json:"username" v:"required#用户名不能为空" dc:"用户名"`
+	Password string `json:"password" v:"required#密码不能为空" dc:"密码"`
+	Cid      string `json:"cid"  dc:"验证码ID"`
+	Code     string `json:"code" dc:"验证码"`
+	IsLock   bool   `json:"isLock"  dc:"是否为锁屏状态"`
+	// 验证码方式为极验时，由前端滑块组件回传以下参数
+	LotNumber     string `json:"lot_number" dc:"极验流水号"`
+	CaptchaOutput string `json:"captcha_output" dc:"极验输出"`
+	PassToken     string `json:"pass_token" dc:"极验通行凭证"`
+	GenTime       string `json:"gen_time" dc:"极验生成时间"`
+	CaptchaId     string `json:"captcha_id" dc:"极验验证ID"`
+}
+
+// MobileLoginInp 手机号登录
+type MobileLoginInp struct {
+	Mobile string `json:"mobile" v:"required|phone-loose#手机号不能为空|手机号格式不正确" dc:"手机号"`
+	Code   string `json:"code" v:"required#验证码不能为空"  dc:"验证码"`
+}
+
+// MemberLoginPermissions 登录用户角色信息
+type MemberLoginPermissions []string
+
+// MemberLoginStatInp 用户登录统计
+type MemberLoginStatInp struct {
+	MemberId int64
+}
+
+type MemberLoginStatModel struct {
+	LoginCount  int         `json:"loginCount"  dc:"登录次数"`
+	LastLoginAt *gtime.Time `json:"lastLoginAt" dc:"最后登录时间"`
+	LastLoginIp string      `json:"lastLoginIp" dc:"最后登录IP"`
+}
+
+// LoginSessionListInp 登录设备列表
+type LoginSessionListInp struct {
+	MemberId int64 `json:"memberId" dc:"目标用户ID，留空表示当前用户"`
+	// Authorization 由控制器从请求注入，仅用于识别当前会话，不参与序列化。
+	Authorization string `json:"-" dc:"当前登录令牌"`
+}
+
+// LoginSessionModel 登录设备
+type LoginSessionModel struct {
+	SessionId string      `json:"sessionId" dc:"会话标识"`
+	LoginAt   *gtime.Time `json:"loginAt"   dc:"登录时间"`
+	ExpireAt  *gtime.Time `json:"expireAt"  dc:"过期时间"`
+	Ip        string      `json:"ip"        dc:"登录IP"`
+	UserAgent string      `json:"userAgent" dc:"设备信息"`
+	Current   bool        `json:"current"   dc:"是否当前设备"`
+}
+
+// KickSessionInp 踢出登录设备
+type KickSessionInp struct {
+	SessionId string `json:"sessionId" v:"required#会话标识不能为空" dc:"会话标识"`
+	MemberId  int64  `json:"memberId" dc:"目标用户ID，留空表示当前用户"`
+	// Authorization 由控制器从请求注入，仅用于识别当前会话，不参与序列化。
+	Authorization string `json:"-" dc:"当前登录令牌"`
+}
+
+// UpdateLoginModeInp 更新登录模式
+type UpdateLoginModeInp struct {
+	MultiLogin bool `json:"multiLogin" dc:"是否允许多端登录"`
+}
