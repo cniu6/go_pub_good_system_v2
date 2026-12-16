@@ -30,7 +30,7 @@ import (
 //   - DryRun 全程只读，不写目标、不删源、不建表、不建目录、不清理过期数据；
 //   - 默认保留源数据，且不覆盖目标同名键；
 //   - 失效键会计入报告并跳过；损坏文件、无法反推 key 的旧格式文件一律视为迁移失败；
-//   - 任一失败都会回滚本次已写入的目标键，并且不删除任何源键。
+//   - 写入失败时回滚目标。删源中断先恢复并校验源，无法确认源完整时保留目标副本。
 type MigrateOptions struct {
 	DryRun       bool // 只扫描与校验，不写目标
 	Overwrite    bool // 显式允许覆盖目标同名键；覆盖的键数会在报告中单列
@@ -39,19 +39,20 @@ type MigrateOptions struct {
 
 // MigrateReport 迁移结果。
 type MigrateReport struct {
-	Scanned       int      // 源驱动扫描到的记录（含已过期、旧格式与损坏）
-	Expired       int      // 已过期
-	Existing      int      // 目标已存在且未覆盖（硬冲突，禁止切换）
-	Overwritten   int      // 目标已存在且被显式覆盖（不算失败）
-	Conflicts     int      // 目标已存在同名键总数（含被显式覆盖的键，仅用于统计）
-	Planned       int      // dry-run 中计划迁移
-	Copied        int      // 成功写入并校验
-	DeletedSource int      // 成功删除的源键
-	RolledBack    int      // 失败后已回滚的目标键
-	Failed        int      // 失败
-	LegacyFiles   int      // file 旧格式，无法反推 key
-	Corrupted     int      // 源数据损坏
-	Errors        []string // 失败明细
+	Scanned        int      // 源驱动扫描到的记录（含已过期、旧格式与损坏）
+	Expired        int      // 已过期
+	Existing       int      // 目标已存在且未覆盖（硬冲突，禁止切换）
+	Overwritten    int      // 目标已存在且被显式覆盖（不算失败）
+	Conflicts      int      // 目标已存在同名键总数（含被显式覆盖的键，仅用于统计）
+	Planned        int      // dry-run 中计划迁移
+	Copied         int      // 成功写入并校验
+	DeletedSource  int      // 已收到删除成功响应的源键
+	RestoredSource int      // 删除中断后已恢复并确认的源键（含删除回执丢失的键）
+	RolledBack     int      // 失败后已回滚的目标键
+	Failed         int      // 失败
+	LegacyFiles    int      // file 旧格式，无法反推 key
+	Corrupted      int      // 源数据损坏
+	Errors         []string // 失败明细
 }
 
 // HasBlockingFailures 是否存在阻止切换驱动的失败。
@@ -88,6 +89,11 @@ type snapshotItem struct {
 type destinationBackup struct {
 	value    any
 	expireAt time.Time
+}
+
+type plannedItem struct {
+	item snapshotItem
+	old  *destinationBackup
 }
 
 // noExpirySentinel GoFrame 内存适配器对“永不过期”使用极大到期时间戳
@@ -335,7 +341,7 @@ func Migrate(ctx context.Context, from, to string, option MigrateOptions) (*Migr
 
 // migrateAdapters 是可测试的迁移核心。
 // 参数适配器由调用方构造；dry-run 与正式迁移都只通过只读快照读取源数据。
-func migrateAdapters(ctx context.Context, src gcache.Adapter, srcMode string, dst gcache.Adapter, dstMode string, option MigrateOptions) (*MigrateReport, error) {
+func migrateAdapters(ctx context.Context, src gcache.Adapter, srcMode string, dst gcache.Adapter, _ string, option MigrateOptions) (*MigrateReport, error) {
 	if src == nil {
 		return nil, fmt.Errorf("源适配器不能为空")
 	}
@@ -353,58 +359,41 @@ func migrateAdapters(ctx context.Context, src gcache.Adapter, srcMode string, ds
 		return report, fmt.Errorf("源缓存存在 %d 个无法反推 key 的旧格式文件和 %d 个损坏记录，禁止迁移；请先备份并修复源数据", report.LegacyFiles, report.Corrupted)
 	}
 
-	// 预检所有目标冲突：有冲突时默认整批拒绝，避免部分令牌/墓碑迁移造成状态不一致。
-	type plannedItem struct {
-		item      snapshotItem
-		overwrite bool
-		old       *destinationBackup
+	if report.Failed > 0 {
+		return report, fmt.Errorf("读取源缓存快照失败 %d 项，未写入目标，请检查源驱动", report.Failed)
 	}
+
+	// 预检时一次读取目标旧值和到期时间。SQL 的普通 Contains 会清理过期行，预演不能调用它。
 	plans := make([]plannedItem, 0, len(items))
 	for _, item := range items {
 		if !item.ExpireAt.IsZero() && !item.ExpireAt.After(time.Now()) {
 			report.Expired++
 			continue
 		}
-		exists, err := dst.Contains(ctx, item.Key)
+		old, err := backupDestination(ctx, dst, item.Key)
 		if err != nil {
-			report.addError(item.Key, fmt.Errorf("检查目标冲突: %w", err))
+			report.addError(item.Key, fmt.Errorf("读取目标缓存: %w", err))
 			continue
 		}
-		if exists {
+		if old != nil {
 			report.Conflicts++
 			if !option.Overwrite {
 				report.Existing++
-				report.addError(item.Key, fmt.Errorf("目标已存在同名键，未启用覆盖；禁止切换驱动"))
+				report.addError(item.Key, fmt.Errorf("目标已存在同名键，未启用覆盖"))
 				continue
 			}
-			// 显式覆盖是合法操作，单独计数，不影响成功判定。
-			report.Overwritten++
 		}
-		plans = append(plans, plannedItem{item: item, overwrite: exists})
+		plans = append(plans, plannedItem{item: item, old: old})
 	}
-	if len(report.Errors) > 0 {
-		return report, fmt.Errorf("目标存在 %d 个未覆盖的同名键冲突，禁止切换驱动；请清理目标或使用显式覆盖", report.Existing)
+	if n := report.Failed - report.Existing; n > 0 {
+		return report, fmt.Errorf("目标缓存预检失败 %d 项，另有 %d 个同名键未覆盖，未写入目标，请检查目标驱动", n, report.Existing)
 	}
-
+	if report.Existing > 0 {
+		return report, fmt.Errorf("目标存在 %d 个未覆盖的同名键冲突，禁止切换驱动，请核对后再决定是否覆盖", report.Existing)
+	}
+	report.Planned = len(plans)
 	if option.DryRun {
-		report.Planned = len(plans)
 		return report, nil
-	}
-
-	// 写入前备份所有将被覆盖的目标键，失败时按绝对到期时间回滚。
-	for i := range plans {
-		if !plans[i].overwrite {
-			continue
-		}
-		backup, err := backupDestination(ctx, dst, plans[i].item.Key)
-		if err != nil {
-			report.addError(plans[i].item.Key, fmt.Errorf("备份目标旧值失败: %w", err))
-			continue
-		}
-		plans[i].old = backup
-	}
-	if len(report.Errors) > 0 {
-		return report, fmt.Errorf("备份目标数据失败 %d 个键，未写入目标", report.Failed)
 	}
 
 	// attempted 包含所有尝试写入的键（含写入失败的那个）。即使 Set 返回错误，
@@ -422,56 +411,79 @@ func migrateAdapters(ctx context.Context, src gcache.Adapter, srcMode string, ds
 			break
 		}
 		report.Copied++
-	}
-
-	if len(report.Errors) > 0 {
-		for i := len(attempted) - 1; i >= 0; i-- {
-			if err := restoreDestination(ctx, dst, attempted[i]); err != nil {
-				report.addError(attempted[i].item.Key, fmt.Errorf("回滚目标失败: %w", err))
-			} else {
-				report.RolledBack++
-			}
+		if plan.old != nil {
+			report.Overwritten++
 		}
-		return report, fmt.Errorf("迁移失败 %d 个键，已回滚 %d 个尝试写入的目标键；源数据未删除，禁止切换驱动", report.Failed, report.RolledBack)
 	}
 
+	if report.Failed > 0 {
+		rollbackDestination(ctx, dst, attempted, report)
+		return report, fmt.Errorf("迁移写入或校验失败，目标回滚 %d/%d 项，源数据未删除，禁止切换驱动", report.RolledBack, len(attempted))
+	}
 	if option.DeleteSource {
-		deleted := make([]snapshotItem, 0, len(plans))
-		for _, plan := range plans {
+		for i, plan := range plans {
 			if _, err := src.Remove(ctx, plan.item.Key); err != nil {
 				report.addError(plan.item.Key, fmt.Errorf("删除源键: %w", err))
-				break
+				// 删除可能已经生效但未收到响应，最后一次尝试也必须恢复。
+				if !restoreSource(ctx, src, plans[:i+1], report) {
+					return report, fmt.Errorf("删除源键失败且无法确认源完整，保留已校验的目标副本，请人工核对，禁止切换驱动")
+				}
+				rollbackDestination(ctx, dst, attempted, report)
+				return report, fmt.Errorf("删除源键失败，已恢复源数据，目标回滚 %d/%d 项，禁止切换驱动", report.RolledBack, len(attempted))
 			}
-			deleted = append(deleted, plan.item)
 			report.DeletedSource++
 		}
-		if len(report.Errors) > 0 {
-			// Source deletion is not transactionally coupled to the target backend.
-			// Restore keys already deleted when the source adapter is available, so
-			// an interrupted cleanup does not silently lose the source snapshot.
-			for i := len(deleted) - 1; i >= 0; i-- {
-				if restoreErr := setWithAbsoluteExpiry(ctx, src, deleted[i].Key, deleted[i].Value, deleted[i].ExpireAt); restoreErr != nil {
-					report.addError(deleted[i].Key, fmt.Errorf("恢复已删除源键: %w", restoreErr))
-				}
-			}
-			return report, fmt.Errorf("删除源键失败 %d 个，已尽力恢复源数据；目标数据已写入，请人工核对", report.Failed)
-		}
 	}
-	_ = dstMode // 保留供后续指标；写后校验由通用适配器完成
 	return report, nil
 }
 
-// restoreDestination 按备份恢复目标键。
-func restoreDestination(ctx context.Context, dst gcache.Adapter, plan struct {
-	item      snapshotItem
-	overwrite bool
-	old       *destinationBackup
-}) error {
-	if plan.old != nil {
-		return setWithAbsoluteExpiry(ctx, dst, plan.item.Key, plan.old.value, plan.old.expireAt)
+// 恢复使用独立的有限时长，避免原命令的超时导致所有补偿请求立即失败。
+func restoreSource(ctx context.Context, src gcache.Adapter, attempted []plannedItem, report *MigrateReport) bool {
+	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), time.Minute)
+	defer cancel()
+	complete := true
+	for _, plan := range attempted {
+		item := plan.item
+		if !item.ExpireAt.IsZero() && !item.ExpireAt.After(time.Now()) {
+			continue
+		}
+		if err := restoreValue(ctx, src, item.Key, item.Value, item.ExpireAt); err != nil {
+			report.addError(item.Key, fmt.Errorf("恢复源键失败: %w", err))
+			complete = false
+			continue
+		}
+		report.RestoredSource++
 	}
-	_, err := dst.Remove(ctx, plan.item.Key)
-	return err
+	return complete
+}
+
+func rollbackDestination(ctx context.Context, dst gcache.Adapter, attempted []plannedItem, report *MigrateReport) {
+	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), time.Minute)
+	defer cancel()
+	for i := len(attempted) - 1; i >= 0; i-- {
+		plan := attempted[i]
+		var err error
+		if plan.old != nil {
+			err = restoreValue(ctx, dst, plan.item.Key, plan.old.value, plan.old.expireAt)
+		} else {
+			_, err = dst.Remove(ctx, plan.item.Key)
+		}
+		if err != nil {
+			report.addError(plan.item.Key, fmt.Errorf("回滚目标失败: %w", err))
+			continue
+		}
+		report.RolledBack++
+	}
+}
+
+func restoreValue(ctx context.Context, adapter gcache.Adapter, key string, value any, expiry time.Time) error {
+	if err := setWithAbsoluteExpiry(ctx, adapter, key, value, expiry); err != nil {
+		return err
+	}
+	if !expiry.IsZero() && !expiry.After(time.Now()) {
+		return nil
+	}
+	return verifyMigratedValue(ctx, adapter, key, value, expiry)
 }
 
 // backupDestination 保存被覆盖键的原始值与绝对到期时间。
@@ -480,8 +492,8 @@ func backupDestination(ctx context.Context, dst gcache.Adapter, key string) (*de
 	if err != nil {
 		return nil, err
 	}
-	if value == nil {
-		return nil, fmt.Errorf("目标键不存在或已过期")
+	if value == nil || (!expireAt.IsZero() && !expireAt.After(time.Now())) {
+		return nil, nil
 	}
 	return &destinationBackup{value: value, expireAt: expireAt}, nil
 }
@@ -610,7 +622,7 @@ func decodeJSONUseNumber(data []byte) (any, bool) {
 	decoder := json.NewDecoder(strings.NewReader(string(data)))
 	decoder.UseNumber()
 	var decoded any
-	if err := decoder.Decode(&decoded); err != nil {
+	if err := decoder.Decode(&decoded); err != nil || !json.Valid(data) {
 		return nil, false
 	}
 	return decoded, true
@@ -647,6 +659,9 @@ func (r *MigrateReport) Describe() string {
 		"扫描 %d，计划 %d，写入 %d，同名键 %d（未覆盖冲突 %d，已覆盖 %d），过期 %d，回滚 %d，删除源 %d，失败 %d",
 		r.Scanned, r.Planned, r.Copied, r.Conflicts, r.Existing, r.Overwritten, r.Expired, r.RolledBack, r.DeletedSource, r.Failed,
 	)
+	if r.RestoredSource > 0 {
+		msg += fmt.Sprintf("，恢复源 %d", r.RestoredSource)
+	}
 	if r.LegacyFiles > 0 || r.Corrupted > 0 {
 		msg += fmt.Sprintf("，旧格式 %d，损坏 %d", r.LegacyFiles, r.Corrupted)
 	}

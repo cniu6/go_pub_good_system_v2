@@ -5,182 +5,154 @@
 // @License  https://github.com/bufanyun/hotgo/blob/master/LICENSE
 package lock
 
-// 分布式锁
-
 import (
 	"context"
+	"sync"
+	"time"
+
+	"github.com/gogf/gf/v2/container/gvar"
 	"github.com/gogf/gf/v2/errors/gerror"
 	"github.com/gogf/gf/v2/frame/g"
 	"github.com/gogf/gf/v2/util/guid"
-	"sync"
-	"time"
 )
 
 // Config 锁配置
 type Config struct {
-	ttl             time.Duration // 过期时间
-	tryLockInterval time.Duration // 重新获取锁间隔
+	ttl             time.Duration
+	tryLockInterval time.Duration
 }
 
-// Lock 一把锁 不可重复使用
+// Lock 同一实例只能成功加锁一次。未取得锁时可以继续重试。
 type Lock struct {
-	resource        string        // 锁定的资源
-	randomValue     string        // 随机值
-	watchDog        chan struct{} // 看门狗
-	ttl             time.Duration // 过期时间
-	tryLockInterval time.Duration // 重新获取锁间隔
-	wg              sync.WaitGroup
+	Config
+	randomValue string
+	eval        func(context.Context, string, ...any) (*gvar.Var, error)
+	mu          sync.Mutex
+	stop        context.CancelFunc
+	done        chan struct{}
+	released    bool
 }
 
-// NewConfig 初始化一个锁配置
 func NewConfig(ttl, tryLockInterval time.Duration) *Config {
-	return &Config{
-		ttl:             ttl,
-		tryLockInterval: tryLockInterval,
-	}
+	return &Config{ttl: ttl, tryLockInterval: tryLockInterval}
 }
 
-// Mutex 根据配置创建一把锁
 func (lc *Config) Mutex(resource string) *Lock {
 	return &Lock{
-		resource:        resource,
-		randomValue:     guid.S(),
-		watchDog:        make(chan struct{}),
-		ttl:             lc.ttl,
-		tryLockInterval: lc.tryLockInterval,
+		Config: *lc, randomValue: guid.S(),
+		eval: func(ctx context.Context, script string, args ...any) (*gvar.Var, error) {
+			return g.Redis().GroupScript().Eval(ctx, script, 1, []string{resource}, args)
+		},
 	}
 }
 
 // Lock 阻塞加锁
 func (l *Lock) Lock(ctx context.Context) error {
-	// 尝试加锁
-	err := l.TryLock(ctx)
-	if err == nil {
-		return nil
+	if l.tryLockInterval <= 0 {
+		return gerror.New("分布式锁重试间隔必须大于零")
 	}
-	if !gerror.Is(err, ErrLockFailed) {
-		return err
-	}
-	// 加锁失败，不断尝试
 	ticker := time.NewTicker(l.tryLockInterval)
 	defer ticker.Stop()
 	for {
+		if err := l.TryLock(ctx); !gerror.Is(err, ErrLockFailed) {
+			return err
+		}
 		select {
 		case <-ctx.Done():
-			// 超时
 			return ErrTimeout
 		case <-ticker.C:
-			// 重新尝试加锁
-			err = l.TryLock(ctx)
-			if err == nil {
-				return nil
-			}
-			if !gerror.Is(err, ErrLockFailed) {
-				return err
-			}
 		}
 	}
 }
 
-// TryLock 尝试加锁，如果失败立即返回错误，而不会阻塞等待锁
+// TryLock 尝试获取锁，成功后才启动续期。
 func (l *Lock) TryLock(ctx context.Context) error {
-	var args = []interface{}{l.randomValue, l.ttl.Seconds()}
-	eval, err := g.Redis().GroupScript().Eval(ctx, lockScript, 1, []string{l.resource}, args)
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	if l.stop != nil {
+		return ErrUsed
+	}
+	if l.ttl < time.Millisecond {
+		return gerror.New("分布式锁过期时间不得小于一毫秒")
+	}
+	result, err := l.eval(ctx, lockScript, l.randomValue, l.ttl.Milliseconds())
 	if err != nil {
 		return err
 	}
-
-	if eval.String() != "OK" {
+	if result.String() != "OK" {
 		return ErrLockFailed
 	}
-
-	l.wg.Add(1)
-	go l.startWatchDog()
+	watch, stop := context.WithCancel(context.Background())
+	l.stop, l.done = stop, make(chan struct{})
+	go l.startWatchDog(watch)
 	return nil
 }
 
-// Unlock 解锁
+// Unlock 即使解锁请求超时也要终止续期，让残留锁自然过期。
 func (l *Lock) Unlock(ctx context.Context) error {
-	var args []interface{}
-	args = append(args, l.randomValue)
-	eval, err := g.Redis().GroupScript().Eval(ctx, unlockScript, 1, []string{l.resource}, args)
-	if err != nil {
-		return err
-	}
-
-	if eval.Int() == 2 {
-		return ErrNotCaller
-	}
-
-	if eval.Int() == 0 {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	if l.stop == nil || l.released {
 		return ErrNotExist
 	}
-
-	close(l.watchDog)
-	return err
-}
-
-func (l *Lock) LockFunc(ctx context.Context, f func()) error {
-	if err := l.Lock(ctx); err != nil {
-		return err
-	}
-	defer func() {
-		_ = l.Unlock(ctx)
-	}()
-	f()
-	return nil
-}
-
-// TryLockFunc tries locking the mutex for writing with given callback function `f`.
-// it returns true immediately if success, or if there's a lock on the mutex,
-// it returns error immediately.
-//
-// It releases the lock after `f` is executed.
-func (l *Lock) TryLockFunc(ctx context.Context, f func()) error {
-	err := l.TryLock(ctx)
+	l.stop()
+	<-l.done
+	result, err := l.eval(ctx, unlockScript, l.randomValue)
 	if err != nil {
+		// 释放结果未知，允许使用原所有者标识再次尝试解锁。
 		return err
 	}
-	defer func() {
-		_ = l.Unlock(ctx)
-	}()
+	l.released = true
+	switch result.Int() {
+	case 1:
+		return nil
+	case 2:
+		return ErrNotCaller
+	default:
+		return ErrNotExist
+	}
+}
+
+func (l *Lock) LockFunc(ctx context.Context, f func()) (err error) {
+	if err = l.Lock(ctx); err != nil {
+		return err
+	}
+	defer func() { err = l.Unlock(ctx) }()
 	f()
 	return nil
 }
 
-// startWatchDog 看门狗
-func (l *Lock) startWatchDog() {
-	resetTTLInterval := l.ttl / 3
-	ticker := time.NewTicker(resetTTLInterval)
+func (l *Lock) TryLockFunc(ctx context.Context, f func()) (err error) {
+	if err = l.TryLock(ctx); err != nil {
+		return err
+	}
+	defer func() { err = l.Unlock(ctx) }()
+	f()
+	return nil
+}
+
+func (l *Lock) startWatchDog(ctx context.Context) {
+	defer close(l.done)
+	interval := l.ttl / 3
+	ticker := time.NewTicker(interval)
 	defer ticker.Stop()
-
-	defer l.wg.Done()
-
-	conn := g.Redis()
 	for {
 		select {
 		case <-ticker.C:
-			// 延长锁的过期时间
-			ctx, cancel := context.WithTimeout(context.Background(), resetTTLInterval)
-			var args = []interface{}{l.ttl.Seconds(), l.randomValue}
-			eval, err := conn.GroupScript().Eval(ctx, renewalScript, 1, []string{l.resource}, args)
+			renewCtx, cancel := context.WithTimeout(ctx, interval)
+			result, err := l.eval(renewCtx, renewalScript, l.ttl.Milliseconds(), l.randomValue)
 			cancel()
-
-			// 异常或锁已经不存在则不再续期
-			if err != nil || eval.Int() < 1 {
+			if err != nil || result.Int() != 1 {
 				return
 			}
-		case <-l.watchDog:
-			// 已经解锁
+		case <-ctx.Done():
 			return
 		}
 	}
 }
 
-// defaultMutex 一个默认配置锁
 var defaultMutex = NewConfig(DefaultTTL, DefaultTryLockInterval)
 
-// Mutex 获取默认锁
 func Mutex(resource string) *Lock {
 	return defaultMutex.Mutex(resource)
 }

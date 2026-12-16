@@ -234,7 +234,8 @@ func (a *Adapter) Get(ctx context.Context, key any) (*gvar.Var, error) {
 	}
 	expireAt := one["expire_at"].Int64()
 	if expireAt > 0 && expireAt <= time.Now().Unix() {
-		_, _ = a.db.Exec(ctx, "DELETE FROM "+cacheTable+" WHERE cache_key=?", cacheKey)
+		// 保留读取后被并发刷新为有效值的记录。
+		_, _ = a.db.Exec(ctx, "DELETE FROM "+cacheTable+" WHERE cache_key=? AND expire_at=?", cacheKey, expireAt)
 		return gvar.New(nil), nil
 	}
 	decoded, err := decodeCacheValue(one["cache_value"].String())
@@ -605,6 +606,33 @@ func (a *Adapter) GetExpire(ctx context.Context, key any) (time.Duration, error)
 		return -1, nil
 	}
 	return remain, nil
+}
+
+// Take 在同一事务中锁定并删除一次性缓存，只有提交成功的调用方可以使用它。
+func (a *Adapter) Take(ctx context.Context, key string) (*gvar.Var, error) {
+	var value *gvar.Var
+	err := a.db.Transaction(ctx, func(ctx context.Context, tx gdb.TX) error {
+		row, err := tx.GetOne("SELECT cache_value, expire_at FROM "+cacheTable+" WHERE cache_key=? FOR UPDATE", key)
+		if err != nil || row.IsEmpty() {
+			return err
+		}
+		if _, err = tx.Exec("DELETE FROM "+cacheTable+" WHERE cache_key=?", key); err != nil {
+			return err
+		}
+		if expiry := row["expire_at"].Int64(); expiry > 0 && expiry <= time.Now().Unix() {
+			return nil
+		}
+		decoded, err := decodeCacheValue(row["cache_value"].String())
+		if err != nil {
+			return err
+		}
+		value = gvar.New(decoded)
+		return nil
+	})
+	if err != nil {
+		return nil, err
+	}
+	return value, nil
 }
 
 // Remove 删除指定键，返回最后一个键删除前的值。

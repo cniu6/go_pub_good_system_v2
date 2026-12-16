@@ -17,7 +17,7 @@ const (
 	if token then
 		return 0
 	else
-		local setResult = redis.call('setex', KEYS[1], ARGV[2], ARGV[1])
+		local setResult = redis.call('psetex', KEYS[1], ARGV[2], ARGV[1])
 		return setResult
 	end
 `
@@ -25,14 +25,16 @@ const (
 	// 续约脚本
 	renewalScript = `
 	if redis.call('get',KEYS[1])==ARGV[2] then
-		return redis.call('expire',KEYS[1],ARGV[1])
+		return redis.call('pexpire',KEYS[1],ARGV[1])
 	end
 	return 0
 `
 
 	// 解锁脚本
 	unlockScript = `
-	if redis.call("get",KEYS[1]) == ARGV[1] then
+	local token = redis.call("get", KEYS[1])
+	if not token then return 0 end
+	if token == ARGV[1] then
 		return redis.call("del",KEYS[1])
 	else
 		return 2
@@ -48,6 +50,8 @@ const (
 )
 
 var (
+	// ErrUsed 锁实例在成功获取后不可再次申请
+	ErrUsed = gerror.New("lock instance already used")
 	// ErrLockFailed 加锁失败
 	ErrLockFailed = gerror.New("lock failed")
 	// ErrTimeout 加锁超时

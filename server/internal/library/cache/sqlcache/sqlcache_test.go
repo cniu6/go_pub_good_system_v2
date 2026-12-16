@@ -248,6 +248,27 @@ func TestLiveSQLAdapter(t *testing.T) {
 		t.Fatalf("SetIfNotExist overwrote value: value=%v err=%v", v, err)
 	}
 
+	// 不同驱动实例从同一数据库取走授权状态时只能有一次成功。
+	taken := make(chan bool, 16)
+	for range cap(taken) {
+		go func() {
+			got, takeErr := New(db).(*Adapter).Take(ctx, onceKey)
+			if takeErr != nil {
+				t.Errorf("Take: %v", takeErr)
+			}
+			taken <- got != nil && got.String() == "first"
+		}()
+	}
+	winners := 0
+	for range cap(taken) {
+		if <-taken {
+			winners++
+		}
+	}
+	if winners != 1 {
+		t.Fatalf("Take returned %d copies", winners)
+	}
+
 	exists, err := a.TableExists(ctx)
 	if err != nil || !exists {
 		t.Fatalf("TableExists: exists=%v err=%v", exists, err)
