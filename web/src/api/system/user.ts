@@ -63,17 +63,19 @@ export function updateMemberEmail(params) {
   });
 }
 
-export function SendBindEmail() {
+export function SendBindEmail(params: { email: string }) {
   return http.request({
     url: '/ems/sendBind',
     method: 'post',
+    params,
   });
 }
 
-export function SendBindSms() {
+export function SendBindSms(params: { mobile: string }) {
   return http.request({
     url: '/sms/sendBind',
     method: 'post',
+    params,
   });
 }
 

@@ -91,11 +91,12 @@
       :show-icon="false"
       preset="dialog"
       title="发送测试邮件"
+      @update:show="onTestModalShow"
     >
       <n-form
         :model="formParams"
-        :rules="rules"
-        ref="formRef"
+        :rules="testRules"
+        ref="formTestRef"
         label-placement="left"
         :label-width="80"
         class="py-4"
@@ -107,13 +108,21 @@
             v-model:value="formParams.to"
             :required="true"
           />
+          <template #feedback>单次发送仅受理一次，关闭弹窗后结果不再提示</template>
         </n-form-item>
       </n-form>
 
       <template #action>
         <n-space>
-          <n-button @click="() => (showModal = false)">关闭</n-button>
-          <n-button type="info" :loading="formBtnLoading" @click="confirmForm">发送</n-button>
+          <n-button @click="closeTestModal">关闭</n-button>
+          <n-button
+            type="info"
+            :loading="formBtnLoading"
+            :disabled="formBtnLoading"
+            @click="confirmForm"
+          >
+            发送
+          </n-button>
         </n-space>
       </template>
     </n-modal>
@@ -131,6 +140,8 @@
   const showModal = ref(false);
   const formBtnLoading = ref(false);
   const formParams = ref({ to: '' });
+  const formTestRef = ref<any>();
+  let testRequestToken = 0;
 
   const rules = {
     smtpHost: {
@@ -140,8 +151,26 @@
     },
   };
 
+  const testRules = {
+    to: {
+      required: true,
+      message: '请输入接收邮箱',
+      trigger: ['blur', 'input'],
+    },
+  };
+
   const formRef: any = ref(null);
   const message = useMessage();
+
+  function onTestModalShow(open: boolean) {
+    if (!open) testRequestToken += 1;
+  }
+
+  function closeTestModal() {
+    testRequestToken += 1;
+    formBtnLoading.value = false;
+    showModal.value = false;
+  }
 
   const formValue = ref({
     smtpHost: 'smtpdm.aliyun.com',
@@ -158,23 +187,35 @@
 
   function confirmForm(e) {
     e.preventDefault();
-    formBtnLoading.value = true;
-    formRef.value.validate((errors) => {
-      if (!errors) {
-        sendTestEmail(formParams.value).then((_res) => {
-          message.success('发送成功');
-          showModal.value = false;
-        });
-      } else {
+    if (formBtnLoading.value) return;
+    formTestRef.value.validate((errors) => {
+      if (errors) {
         message.error('请填写完整信息');
+        return;
       }
-      formBtnLoading.value = false;
+      const token = ++testRequestToken;
+      formBtnLoading.value = true;
+      sendTestEmail(formParams.value)
+        .then(() => {
+          if (token !== testRequestToken || !showModal.value) return;
+          message.success('测试邮件请求已受理，请检查收件箱');
+          showModal.value = false;
+        })
+        .catch((error) => {
+          if (token !== testRequestToken || !showModal.value) return;
+          message.error(error?.message || '测试邮件请求未被受理，请稍后重试');
+        })
+        .finally(() => {
+          if (token === testRequestToken) formBtnLoading.value = false;
+        });
     });
   }
 
   function sendTest() {
-    showModal.value = true;
+    testRequestToken += 1;
+    formParams.value.to = '';
     formBtnLoading.value = false;
+    showModal.value = true;
   }
 
   function formSubmit() {

@@ -12,6 +12,7 @@
           @keyup.enter="debounceHandleSubmit"
           v-model:value="formInline.username"
           placeholder="请输入用户名"
+          @update:value="onCredentialChange"
         >
           <template #prefix>
             <n-icon size="18" color="#808695">
@@ -27,6 +28,7 @@
           type="password"
           show-password-on="click"
           placeholder="请输入密码"
+          @update:value="onCredentialChange"
         >
           <template #prefix>
             <n-icon size="18" color="#808695">
@@ -36,11 +38,12 @@
         </n-input>
       </n-form-item>
 
-      <n-form-item v-if="isGeetest" v-show="loginCaptchaSwitch">
+      <n-form-item v-if="isGeetest && loginCaptchaSwitch">
         <Geetest
           ref="geetestRef"
           :captcha-id="userStore.loginConfig?.loginGeetestId || ''"
           @success="onGeetestSuccess"
+          @error="onGeetestError"
         />
       </n-form-item>
       <n-form-item v-else path="code" v-show="codeBase64 !== ''">
@@ -102,7 +105,7 @@
             type="primary"
             ghost
             @click="sendMobileCode"
-            :disabled="isCounting"
+            :disabled="isCounting || sendLoading"
             :loading="sendLoading"
           >
             {{ sendLabel }}
@@ -120,7 +123,7 @@
         登录
       </n-button>
 
-      <FormOther moduleKey="register" tag="注册账号" @updateActiveModule="updateActiveModule" />
+      <FormOther moduleKey="register" tag="注册账号" @update-active-module="updateActiveModule" />
     </n-space>
 
     <DemoAccount @login="handleDemoAccountLogin" />
@@ -129,7 +132,7 @@
 
 <script lang="ts" setup>
   import '../components/style.less';
-  import { ref, onMounted, computed } from 'vue';
+  import { computed, onBeforeUnmount, onMounted, ref } from 'vue';
   import Geetest from '@/components/Geetest/index.vue';
   import type { GeetestResult } from '@/components/Geetest/index.vue';
   import { useRoute, useRouter } from 'vue-router';
@@ -151,10 +154,7 @@
   interface Props {
     mode: string;
   }
-
-  const props = withDefaults(defineProps<Props>(), {
-    mode: 'account',
-  });
+  const props = withDefaults(defineProps<Props>(), { mode: 'account' });
 
   interface FormState {
     username: string;
@@ -163,7 +163,6 @@
     code: string;
     password: string;
   }
-
   interface FormMobileState {
     mobile: string;
     code: string;
@@ -179,43 +178,67 @@
   const userStore = useUserStore();
   const router = useRouter();
   const route = useRoute();
-  const { sendLabel, isCounting, loading: sendLoading, activateSend } = useSendCode();
+  const {
+    sendLabel,
+    isCounting,
+    loading: sendLoading,
+    activateSend,
+    stop: stopSendCode,
+  } = useSendCode();
   const emit = defineEmits(['updateActiveModule']);
   const geetestRef = ref<InstanceType<typeof Geetest>>();
   const geetestResult = ref<GeetestResult | null>(null);
+  const geetestBusy = ref(false);
   const isGeetest = computed(() => userStore.loginConfig?.loginCaptchaType === 3);
   const loginCaptchaSwitch = computed(() => userStore.loginConfig?.loginCaptchaSwitch === 1);
 
+  function isCompleteGeetest(value: GeetestResult | null): value is GeetestResult {
+    return (
+      !!value &&
+      !!value.lot_number &&
+      !!value.pass_token &&
+      !!value.captcha_output &&
+      !!value.gen_time &&
+      !!value.captcha_id
+    );
+  }
+
   function onGeetestSuccess(result: GeetestResult) {
+    geetestBusy.value = false;
+    if (!isCompleteGeetest(result)) {
+      message.error('安全验证结果异常，请重试');
+      return;
+    }
     geetestResult.value = result;
+  }
+
+  function onGeetestError() {
+    geetestBusy.value = false;
+    geetestResult.value = null;
   }
 
   function resetGeetest() {
     geetestResult.value = null;
+    geetestBusy.value = false;
     geetestRef.value?.reset();
   }
+
+  function onCredentialChange() {
+    // 账号或密码变化后旧凭证立即作废，防止用过期滑块结果登录。
+    resetGeetest();
+  }
+
   const LOGIN_NAME = PageEnum.BASE_LOGIN_NAME;
   const debounceHandleSubmit = useDebounceFn((e) => {
     handleSubmit(e);
   }, 500);
-  const formInline = ref<FormState>({
-    username: '',
-    pass: '',
-    cid: '',
-    code: '',
-    password: '',
-  });
-
-  const formMobile = ref<FormMobileState>({
-    mobile: '',
-    code: '',
-  });
+  const formInline = ref<FormState>({ username: '', pass: '', cid: '', code: '', password: '' });
+  const formMobile = ref<FormMobileState>({ mobile: '', code: '' });
 
   const rules = {
     username: { required: true, message: '请输入用户名', trigger: 'blur' },
     pass: { required: true, message: '请输入密码', trigger: 'blur' },
   };
-
   const mobileRules = {
     mobile: { required: true, message: '请输入手机号码', trigger: 'blur' },
     code: { required: true, message: '请输入验证码', trigger: 'blur' },
@@ -223,46 +246,55 @@
 
   const handleSubmit = (e) => {
     e.preventDefault();
+    if (loading.value) return;
     formRef.value.validate(async (errors) => {
-      if (!errors) {
-        if (loginCaptchaSwitch.value) {
-          if (isGeetest.value && geetestResult.value === null) {
-            message.error('请先完成滑块验证');
-            return;
-          }
-          if (!isGeetest.value && formInline.value.code === '') {
-            message.error('请输入验证码');
-            return;
-          }
-        }
-
-        const params = {
-          username: formInline.value.username,
-          password: aesEcb.encrypt(formInline.value.pass),
-          cid: formInline.value.cid,
-          code: formInline.value.code,
-          ...(geetestResult.value ?? {}),
-        };
-        await handleLoginResp(userStore.login(params));
-      } else {
+      if (errors) {
         message.error('请填写完整信息，并且进行验证码校验');
+        return;
       }
+      if (loginCaptchaSwitch.value) {
+        if (isGeetest.value) {
+          if (!isCompleteGeetest(geetestResult.value)) {
+            if (geetestBusy.value) {
+              message.info('正在加载安全验证，请稍候');
+              return;
+            }
+            geetestBusy.value = true;
+            geetestRef.value?.openCaptcha?.();
+            return;
+          }
+        } else if (formInline.value.code === '') {
+          message.error('请输入验证码');
+          return;
+        }
+      }
+
+      const params = {
+        username: formInline.value.username,
+        password: aesEcb.encrypt(formInline.value.pass),
+        cid: formInline.value.cid,
+        code: formInline.value.code,
+        ...(isGeetest.value ? (geetestResult.value ?? {}) : {}),
+      };
+      await handleLoginResp(userStore.login(params));
     });
   };
 
   async function refreshCode() {
-    if (!loginCaptchaSwitch.value || isGeetest.value) {
-      return;
-    }
+    if (!loginCaptchaSwitch.value || isGeetest.value) return;
     loadingBar.start();
-    const data = await GetCaptcha();
-    codeBase64.value = data.base64;
-    formInline.value.cid = data.cid;
-    formInline.value.code = '';
-    loadingBar.finish();
+    try {
+      const data = await GetCaptcha();
+      codeBase64.value = data.base64;
+      formInline.value.cid = data.cid;
+      formInline.value.code = '';
+    } finally {
+      loadingBar.finish();
+    }
   }
 
   async function handleDemoAccountLogin(user: { username: string; password: string }) {
+    if (loading.value) return;
     const params = {
       username: user.username,
       password: aesEcb.encrypt(user.password),
@@ -273,16 +305,14 @@
 
   const handleMobileSubmit = (e) => {
     e.preventDefault();
+    if (loading.value) return;
     formRef.value.validate(async (errors) => {
-      if (!errors) {
-        const params = {
-          mobile: formMobile.value.mobile,
-          code: formMobile.value.code,
-        };
-        await handleLoginResp(userStore.mobileLogin(params));
-      } else {
+      if (errors) {
         message.error('请填写完整信息，并且进行验证码校验');
+        return;
       }
+      const params = { mobile: formMobile.value.mobile, code: formMobile.value.code };
+      await handleLoginResp(userStore.mobileLogin(params));
     });
   };
 
@@ -293,7 +323,7 @@
   function sendMobileCode() {
     validate.phone(mobileRules.mobile, formMobile.value.mobile, function (error?: Error) {
       if (error === undefined) {
-        activateSend(SendSms({ mobile: formMobile.value.mobile, event: 'login' }));
+        void activateSend(SendSms({ mobile: formMobile.value.mobile, event: 'login' }));
         return;
       }
       message.error(error.message);
@@ -309,7 +339,6 @@
       debounceHandleSubmit(e);
       return;
     }
-
     handleMobileSubmit(e);
   }
 
@@ -322,25 +351,31 @@
       if (code == ResultEnum.SUCCESS) {
         const toPath = decodeURIComponent((route.query?.redirect || '/') as string);
         message.success('登录成功，即将进入系统');
-        if (route.name === LOGIN_NAME) {
-          await router.replace('/');
-        } else {
-          await router.replace(toPath);
-        }
+        if (route.name === LOGIN_NAME) await router.replace('/');
+        else await router.replace(toPath);
       } else {
         message.destroyAll();
         message.info(msg || '登录失败');
         resetGeetest();
         await refreshCode();
       }
+    } catch (error: any) {
+      message.destroyAll();
+      message.error(error?.message || '登录失败，请稍后重试');
+      resetGeetest();
     } finally {
       loading.value = false;
     }
   }
 
+  let refreshTimer: ReturnType<typeof setTimeout> | undefined;
   onMounted(() => {
-    setTimeout(function () {
-      refreshCode();
+    refreshTimer = setTimeout(() => {
+      void refreshCode();
     });
+  });
+  onBeforeUnmount(() => {
+    if (refreshTimer) clearTimeout(refreshTimer);
+    stopSendCode();
   });
 </script>

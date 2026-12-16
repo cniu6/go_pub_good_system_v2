@@ -1,9 +1,18 @@
 <template>
-  <div ref="captchaEl" class="geetest-captcha"></div>
+  <div class="geetest-captcha">
+    <n-button type="primary" ghost block :loading="initializing" :disabled="disabled" @click="open">
+      {{ buttonText }}
+    </n-button>
+    <n-text v-if="errorMessage" type="error" depth="3" class="geetest-error">
+      {{ errorMessage }}
+    </n-text>
+  </div>
 </template>
 
 <script lang="ts" setup>
-  import { onBeforeUnmount, onMounted, ref } from 'vue';
+  import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue';
+  import { NButton, NText } from 'naive-ui';
+  import { useGeetestState, type CaptchaAdapter } from './useGeetestState';
 
   declare global {
     interface Window {
@@ -11,7 +20,6 @@
     }
   }
 
-  // 极验验证参数，与后端 AccountLoginInp 字段对应
   export interface GeetestResult {
     lot_number: string;
     captcha_output: string;
@@ -27,66 +35,76 @@
     ready: [];
   }>();
 
-  const captchaEl = ref<HTMLElement>();
-  let captcha: any = null;
+  const disabled = ref(false);
+
   let scriptLoading: Promise<void> | null = null;
 
-  // gt4.js 只加载一次
   function loadScript(): Promise<void> {
     if (window.initGeetest4) return Promise.resolve();
-    scriptLoading ??= new Promise<void>((resolve, reject) => {
+    if (scriptLoading) return scriptLoading;
+    scriptLoading = new Promise<void>((resolve, reject) => {
       const s = document.createElement('script');
       s.src = 'https://static.geetest.com/v4/gt4.js';
-      s.onload = () => resolve();
-      s.onerror = () => reject(new Error('极验组件加载失败'));
+      s.async = true;
+      s.onload = () => {
+        if (window.initGeetest4) resolve();
+        else reject(new Error('极验组件初始化失败'));
+      };
+      s.onerror = () => {
+        s.remove();
+        reject(new Error('极验组件加载失败'));
+      };
       document.head.appendChild(s);
+    }).catch((error) => {
+      scriptLoading = null;
+      throw error;
     });
     return scriptLoading;
   }
 
-  onMounted(async () => {
+  const state = useGeetestState({
+    captchaId: () => props.captchaId,
+    loadScript,
+    createCaptcha: (id, ready) => {
+      window.initGeetest4?.(
+        { captchaId: id, product: 'bind', language: 'zho' },
+        (obj: CaptchaAdapter) => ready(obj)
+      );
+    },
+    onSuccess: (result) => emit('success', result as GeetestResult),
+    onError: (error) => emit('error', error),
+    onReady: () => emit('ready'),
+  });
+
+  const { initializing, ready, errorMessage, init, open, reset, destroy, dispose } = state;
+  const buttonText = computed(() => {
+    if (errorMessage.value) return '重新加载验证';
+    if (initializing.value) return '验证组件加载中';
+    if (ready.value) return '点击完成安全验证';
+    return '加载验证';
+  });
+
+  onMounted(() => {
     if (!props.captchaId) {
+      errorMessage.value = '极验 captchaId 未配置';
       emit('error', new Error('极验 captchaId 未配置'));
       return;
     }
-    try {
-      await loadScript();
-      window.initGeetest4?.(
-        {
-          captchaId: props.captchaId,
-          product: 'bind', // 点击按钮弹出滑块
-          language: 'zho',
-          nativeButton: { width: '100%', height: '40px' },
-        },
-        (obj) => {
-          captcha = obj;
-          captcha
-            .onReady(() => emit('ready'))
-            .onSuccess(() => {
-              const v = captcha.getValidate();
-              if (v) {
-                emit('success', { ...v, captcha_id: props.captchaId });
-              }
-            })
-            .onError((e: unknown) => emit('error', e));
-          captcha.appendTo(captchaEl.value);
-        }
-      );
-    } catch (e) {
-      emit('error', e);
+    void init();
+  });
+
+  watch(
+    () => props.captchaId,
+    () => {
+      destroy();
+      errorMessage.value = '';
+      if (props.captchaId) void init();
     }
-  });
+  );
 
-  onBeforeUnmount(() => {
-    captcha?.destroy?.();
-    captcha = null;
-  });
+  onBeforeUnmount(dispose);
 
-  // 登录失败等场景重置验证状态
-  function reset() {
-    captcha?.reset?.();
-  }
-  defineExpose({ reset });
+  defineExpose({ reset, openCaptcha: open });
 </script>
 
 <style scoped>
@@ -94,7 +112,8 @@
     width: 100%;
     min-height: 40px;
   }
-  .geetest-captcha :deep(.geetest_captcha) {
-    width: 100%;
+  .geetest-error {
+    display: block;
+    margin-top: 6px;
   }
 </style>

@@ -86,14 +86,17 @@
           <n-tab-pane name="tencent">
             <template #tab> 腾讯云 </template>
             <n-divider title-placement="left"> 腾讯云</n-divider>
-            <n-form-item label="APPID" path="smsTencentSecretId">
-              <n-input v-model:value="formValue.smsTencentSecretId" placeholder="" />
+            <n-form-item label="SecretId" path="smsTencentSecretId">
+              <n-input
+                v-model:value="formValue.smsTencentSecretId"
+                placeholder="腾讯云账号密钥 SecretId"
+              />
               <template #feedback>
                 子账号密钥获取地址：https://cloud.tencent.com/document/product/598/37140
               </template>
             </n-form-item>
 
-            <n-form-item label="密钥" path="smsTencentSecretKey">
+            <n-form-item label="SecretKey" path="smsTencentSecretKey">
               <n-input
                 type="password"
                 v-model:value="formValue.smsTencentSecretKey"
@@ -106,6 +109,7 @@
                   <n-icon :size="16" :component="Glasses" />
                 </template>
               </n-input>
+              <template #feedback>腾讯云账号密钥 SecretKey，仅服务端使用</template>
             </n-form-item>
 
             <n-form-item label="接入地域域名" path="smsTencentEndpoint">
@@ -125,10 +129,11 @@
               </template>
             </n-form-item>
 
-            <n-form-item label="短信应用ID" path="smsTencentAppId">
-              <n-input v-model:value="formValue.smsTencentAppId" placeholder="" />
+            <n-form-item label="短信应用ID (SmsSdkAppId)" path="smsTencentAppId">
+              <n-input v-model:value="formValue.smsTencentAppId" placeholder="如 1400xxxxxx" />
               <template #feedback>
-                查看地址：https://console.cloud.tencent.com/smsv2/app-manage
+                短信应用 SmsSdkAppId，不是腾讯云账号
+                APPID；查看地址：https://console.cloud.tencent.com/smsv2/app-manage
               </template>
             </n-form-item>
 
@@ -168,6 +173,7 @@
       :show-icon="false"
       preset="dialog"
       title="发送测试短信"
+      @update:show="onTestModalShow"
     >
       <n-form
         :model="formParams"
@@ -190,21 +196,21 @@
             v-model:value="formParams.mobile"
             :required="true"
           />
-        </n-form-item>
-
-        <n-form-item label="验证码" path="code">
-          <n-input
-            placeholder="请输入要接收的验证码"
-            v-model:value="formParams.code"
-            :required="true"
-          />
+          <template #feedback>验证码由服务端随机生成，单次发送仅受理一次</template>
         </n-form-item>
       </n-form>
 
       <template #action>
         <n-space>
-          <n-button @click="() => (showModal = false)">关闭</n-button>
-          <n-button type="info" :loading="formBtnLoading" @click="confirmForm"> 发送 </n-button>
+          <n-button @click="closeTestModal">关闭</n-button>
+          <n-button
+            type="info"
+            :loading="formBtnLoading"
+            :disabled="formBtnLoading"
+            @click="confirmForm"
+          >
+            发送
+          </n-button>
         </n-space>
       </template>
     </n-modal>
@@ -225,7 +231,7 @@
   const show = ref(false);
   const showModal = ref(false);
   const formBtnLoading = ref(false);
-  const formParams = ref({ mobile: '', event: '', code: '1234' });
+  const formParams = ref({ mobile: '', event: '' });
   const formTestRef = ref<any>();
   const formRef: any = ref(null);
   const defaultTabName = 'aliyun';
@@ -257,9 +263,27 @@
     smsTencentTemplate: null,
   });
 
+  let testRequestToken = 0;
+
   function sendTest() {
-    showModal.value = true;
+    testRequestToken += 1;
+    formParams.value = { mobile: '', event: '' };
     formBtnLoading.value = false;
+    showModal.value = true;
+  }
+
+  function closeTestModal() {
+    // 关闭弹窗后即便请求迟到，也不再改动界面或提示。
+    testRequestToken += 1;
+    formBtnLoading.value = false;
+    showModal.value = false;
+  }
+
+  function onTestModalShow(open: boolean) {
+    if (!open) {
+      testRequestToken += 1;
+      formBtnLoading.value = false;
+    }
   }
 
   function formSubmit() {
@@ -294,17 +318,27 @@
 
   function confirmForm(e) {
     e.preventDefault();
-    formBtnLoading.value = true;
+    if (formBtnLoading.value) return;
     formTestRef.value.validate((errors) => {
-      if (!errors) {
-        sendTestSms(formParams.value).then((_res) => {
-          message.success('发送成功');
-          showModal.value = false;
-        });
-      } else {
+      if (errors) {
         message.error('请填写完整信息');
+        return;
       }
-      formBtnLoading.value = false;
+      const token = ++testRequestToken;
+      formBtnLoading.value = true;
+      sendTestSms(formParams.value)
+        .then(() => {
+          if (token !== testRequestToken || !showModal.value) return;
+          message.success('测试短信请求已受理，请检查手机是否收到');
+          showModal.value = false;
+        })
+        .catch((error) => {
+          if (token !== testRequestToken || !showModal.value) return;
+          message.error(error?.message || '测试短信请求未被受理，请稍后重试');
+        })
+        .finally(() => {
+          if (token === testRequestToken) formBtnLoading.value = false;
+        });
     });
   }
 
