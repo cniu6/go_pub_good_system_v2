@@ -13,10 +13,9 @@ export function useColumns(propsRef: ComputedRef<BasicTableProps>) {
   let cacheColumns = unref(propsRef).columns;
 
   const getColumnsRef = computed(() => {
-    const columns = cloneDeep(unref(columnsRef));
+    const columns = cloneDeep(unref(columnsRef) || []);
 
     handleActionColumn(propsRef, columns);
-    if (!columns) return [];
     return columns;
   });
 
@@ -93,15 +92,13 @@ export function useColumns(propsRef: ComputedRef<BasicTableProps>) {
     const { actionColumn } = unref(propsRef);
     if (!actionColumn) return;
 
-    // A generated table may legitimately have a business field named `action`.
-    // The operation column must still be appended instead of being mistaken for
-    // that data column. Keep the conventional key when there is no collision.
+    // 操作列仅在渲染时附加，隐藏业务列不应改变操作列的键。
     const action = { ...(actionColumn as any) };
-    const requestedKey = action.key || 'action';
-    if (columns.some((column) => column.key === requestedKey)) {
+    const usedKeys = new Set((cacheColumns || []).map((column) => column.key));
+    action.key = action.key || 'action';
+    if (usedKeys.has(action.key)) {
       action.key = '__hotgo_action__';
-    } else {
-      action.key = requestedKey;
+      while (usedKeys.has(action.key)) action.key += '_';
     }
 
     if (action.fixed === 'left') {
@@ -141,8 +138,8 @@ export function useColumns(propsRef: ComputedRef<BasicTableProps>) {
   }
 
   //获取
-  function getColumns(): BasicColumn[] {
-    const columns = toRaw(unref(getColumnsRef));
+  function getColumns(includeAction = true): BasicColumn[] {
+    const columns = toRaw(includeAction ? unref(getColumnsRef) : unref(columnsRef) || []);
     return columns.map((item) => {
       return { ...item, title: item.title, key: item.key, fixed: item.fixed || undefined };
     });

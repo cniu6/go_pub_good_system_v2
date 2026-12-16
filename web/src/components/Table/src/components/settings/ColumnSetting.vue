@@ -138,7 +138,7 @@
         return state.selection;
       });
       watchEffect(() => {
-        const columns = table.getColumns();
+        const columns = table.getColumns(false);
         if (columns.length) {
           init();
         }
@@ -149,14 +149,14 @@
         const checkList: any = columns.map((item) => item.key);
         state.checkList = checkList;
         state.defaultCheckList = checkList;
-        const newColumns = columns.filter((item) => item.key != 'action' && item.title != '操作');
+        const newColumns = columns.filter((item) => item.type !== 'selection');
         if (!columnsList.value.length) {
           columnsList.value = cloneDeep(newColumns);
           cacheColumnsList.value = cloneDeep(newColumns);
           // 只有首次加载时需要执行，重复执行会导致生成多个选项
           if (props.openChecked) {
             state.selection = true;
-            if (newColumns[0].type != 'selection' && newColumns[0].key != 'selection') {
+            if (!columns.some((item) => item.type === 'selection')) {
               onSelection(true);
             }
           }
@@ -176,7 +176,7 @@
       //获取
       function getColumns() {
         let newRet: any[] = [];
-        table.getColumns().forEach((item) => {
+        table.getColumns(false).forEach((item) => {
           newRet.push({ ...item });
         });
         return newRet;
@@ -214,14 +214,10 @@
       }
       //勾选列
       function onSelection(e) {
-        let checkList = table.getCacheColumns();
-        if (e) {
-          checkList.unshift({ type: 'selection', key: 'selection' });
-          setColumns(checkList);
-        } else {
-          checkList.splice(0, 1);
-          setColumns(checkList);
-        }
+        const checkList = [...table.getCacheColumns()];
+        const data = checkList.filter((item) => item.type !== 'selection');
+        if (e) data.unshift({ type: 'selection', key: 'selection' });
+        setColumns(data);
       }
       function onMove(e) {
         if (e.draggedContext.element.draggable === false) return false;
@@ -237,7 +233,8 @@
           columns[index].fixed = isFixed;
         }
         table.setCacheColumnsField(item.key, { fixed: isFixed });
-        columnsList.value[index].fixed = isFixed;
+        const option = columnsList.value.find((column) => column.key === item.key);
+        if (option) option.fixed = isFixed;
         setColumns(columns);
       }
       return {
