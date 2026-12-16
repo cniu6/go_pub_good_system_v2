@@ -3,7 +3,32 @@ package ratelimit
 import (
 	"net"
 	"strings"
+	"sync"
 )
+
+var (
+	effectiveTrustedMu          sync.RWMutex
+	effectiveTrustedInitialized bool
+	effectiveTrustedProxies     []string
+)
+
+// SetEffectiveTrustedProxies 发布当前生效的可信代理快照，供限速与日志/黑名单等基础设施共用。
+func SetEffectiveTrustedProxies(proxies []string) {
+	effectiveTrustedMu.Lock()
+	defer effectiveTrustedMu.Unlock()
+	effectiveTrustedInitialized = true
+	effectiveTrustedProxies = append([]string{}, proxies...)
+}
+
+// EffectiveTrustedProxies 返回已发布的可信代理快照；第二个返回值为 false 表示运行时尚未初始化。
+func EffectiveTrustedProxies() ([]string, bool) {
+	effectiveTrustedMu.RLock()
+	defer effectiveTrustedMu.RUnlock()
+	if !effectiveTrustedInitialized {
+		return nil, false
+	}
+	return append([]string{}, effectiveTrustedProxies...), true
+}
 
 // ResolveClientIP trusts forwarded hops only when the immediate peer belongs to a configured proxy range.
 func ResolveClientIP(remoteIP, forwardedFor string, trustedProxies []string) string {

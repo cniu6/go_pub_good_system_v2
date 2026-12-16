@@ -15,6 +15,7 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
+	"io"
 	"net/http"
 	"net/url"
 	"strings"
@@ -23,9 +24,16 @@ import (
 	"github.com/gogf/gf/v2/errors/gerror"
 )
 
-const validateURL = "https://gcaptcha4.geetest.com/validate"
+const (
+	validateURL = "https://gcaptcha4.geetest.com/validate"
+	// 极验成功响应很小，限制响应体避免异常上游占用内存。
+	maxResponseBytes = 64 << 10
+)
 
-var verifyClient = &http.Client{Timeout: 5 * time.Second}
+var (
+	verifyURL    = validateURL
+	verifyClient = &http.Client{Timeout: 5 * time.Second}
+)
 
 // Params 前端极验组件回调的验证参数
 type Params struct {
@@ -61,7 +69,7 @@ func Verify(ctx context.Context, captchaId, captchaKey string, p *Params) error 
 		"sign_token":     {signToken},
 	}
 
-	req, err := http.NewRequestWithContext(ctx, http.MethodPost, validateURL, strings.NewReader(form.Encode()))
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, verifyURL, strings.NewReader(form.Encode()))
 	if err != nil {
 		return gerror.Wrap(err, "创建极验服务请求失败")
 	}
@@ -71,12 +79,23 @@ func Verify(ctx context.Context, captchaId, captchaKey string, p *Params) error 
 		return gerror.Wrap(err, "极验服务请求失败")
 	}
 	defer resp.Body.Close()
+	if resp.StatusCode != http.StatusOK {
+		return gerror.Newf("极验服务返回异常状态码：%d", resp.StatusCode)
+	}
+
+	body, err := io.ReadAll(io.LimitReader(resp.Body, maxResponseBytes+1))
+	if err != nil {
+		return gerror.Wrap(err, "读取极验服务响应失败")
+	}
+	if len(body) > maxResponseBytes {
+		return gerror.New("极验服务响应过大")
+	}
 
 	var result struct {
 		Result string `json:"result"`
 		Reason string `json:"reason"`
 	}
-	if err = json.NewDecoder(resp.Body).Decode(&result); err != nil {
+	if err = json.Unmarshal(body, &result); err != nil {
 		return gerror.Wrap(err, "极验服务响应解析失败")
 	}
 	if result.Result != "success" {

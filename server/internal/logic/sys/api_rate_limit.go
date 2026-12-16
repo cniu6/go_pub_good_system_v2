@@ -105,7 +105,7 @@ func (s *sSysApiRateLimit) Init(ctx context.Context) error {
 	if err != nil {
 		return err
 	}
-	s.current.Store(runtime)
+	s.storeRuntime(runtime)
 	if simple.IsCluster(ctx) {
 		// Pub/Sub 通知可能因断线或订阅尚未就绪而丢失，集群用单行版本校准补齐。
 		const job = "api-rate-limit-reconcile"
@@ -388,6 +388,14 @@ func (s *sSysApiRateLimit) snapshot() *apiRateLimitRuntime {
 		return runtime
 	}
 	return nil
+}
+
+// storeRuntime 原子替换本机策略快照，并同步发布可信代理，保证限速、日志、黑名单和发码限流使用同一份来源。
+func (s *sSysApiRateLimit) storeRuntime(runtime *apiRateLimitRuntime) {
+	s.current.Store(runtime)
+	if runtime != nil {
+		ratelimit.SetEffectiveTrustedProxies(runtime.trustedProxies())
+	}
 }
 
 func (s *sSysApiRateLimit) CheckIP(ctx context.Context, app, method, requestPath, remoteIP, forwardedFor string) (*model.ApiRateLimitDecision, error) {
@@ -746,7 +754,7 @@ func (s *sSysApiRateLimit) replaceOverrides(ctx context.Context, in *model.ApiRa
 	}); err != nil {
 		return err
 	}
-	s.current.Store(next)
+	s.storeRuntime(next)
 	return nil
 }
 
@@ -952,6 +960,6 @@ func (s *sSysApiRateLimit) reload(ctx context.Context, expected uint64, load fun
 	if current != nil {
 		runtime.stats = current.stats
 	}
-	s.current.Store(runtime)
+	s.storeRuntime(runtime)
 	return nil
 }

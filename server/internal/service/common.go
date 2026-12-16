@@ -31,8 +31,6 @@ type (
 		// GetOpenId 从缓存中获取临时openid
 		GetOpenId(ctx context.Context) (openId string, err error)
 		GetCacheKey(typ string, ak string) string
-		// CleanTempMap 清理临时map
-		CleanTempMap(ctx context.Context)
 	}
 )
 

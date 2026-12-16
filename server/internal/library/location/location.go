@@ -19,9 +19,9 @@ import (
 	"github.com/gogf/gf/v2/errors/gerror"
 	"github.com/gogf/gf/v2/frame/g"
 	"github.com/gogf/gf/v2/net/ghttp"
-	"hotgo/internal/library/hgrds/ratelimit"
 	"github.com/gogf/gf/v2/util/gconv"
 	"github.com/kayon/iploc"
+	"hotgo/internal/library/hgrds/ratelimit"
 )
 
 const (
@@ -217,14 +217,22 @@ func GetClientIp(r *ghttp.Request) string {
 	if r == nil {
 		return ""
 	}
-	return ratelimit.ResolveClientIP(r.GetRemoteIp(), r.Header.Get("X-Forwarded-For"), trustedProxies())
+	return ratelimit.ResolveClientIP(r.GetRemoteIp(), r.Header.Get("X-Forwarded-For"), effectiveTrustedProxies())
 }
 
-// trustedProxies 读取后台 API 限速配置中的可信代理，避免各处各自解释 X-Forwarded-For
-func trustedProxies() []string {
-	value, err := g.Cfg().Get(context.Background(), "rateLimit.trustedProxies")
-	if err != nil || value == nil || value.IsNil() {
+// effectiveTrustedProxies 优先使用限速运行时发布的数据库覆盖/集群快照；未初始化时与读取 YAML 的规则一致，兼容旧配置项。
+func effectiveTrustedProxies() []string {
+	if proxies, ok := ratelimit.EffectiveTrustedProxies(); ok {
+		return proxies
+	}
+	ctx := context.Background()
+	value, err := g.Cfg().Get(ctx, "rateLimit.trustedProxies")
+	if err == nil && value != nil && !value.IsNil() {
+		return value.Strings()
+	}
+	legacy, err := g.Cfg().Get(ctx, "router.admin.loginRateLimit.trustedProxies", []string{})
+	if err != nil || legacy == nil || legacy.IsNil() {
 		return nil
 	}
-	return value.Strings()
+	return legacy.Strings()
 }
