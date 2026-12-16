@@ -91,23 +91,39 @@ service: cli.install
 .PHONY: start
 start:
 	@set -e; \
-	make image; \
-	make deploy; \
-	make port;
+	$(MAKE) image; \
+	$(MAKE) deploy; \
+	$(MAKE) port;
 
-# Build docker image and commit to the repository.
+# Build docker image directly from the repository root so the context contains
+# build/hotgo and deploy/docker/*. No config.yaml, cert or runtime data is
+# copied into the image (.dockerignore + Dockerfile). No implicit -p push.
+# Run build.bat first to prepare build/hotgo.
 # example: make image tag=v0.0.1
 .PHONY: image
 image:
-	@echo "y" | gf docker main.go -p -tn hotgo:$(tag)
+	@set -e; \
+	test -f $(ROOT_DIR)/../build/hotgo || { echo "missing build/hotgo; run build.bat first" >&2; exit 1; }; \
+	cd $(ROOT_DIR)/..; \
+	docker build -f deploy/docker/Dockerfile -t hotgo:$(tag) .
+
+# Render the kustomize overlay for inspection only. No cluster changes.
+# example: make kustomize.render TAG=develop
+.PHONY: kustomize.render
+kustomize.render:
+	$(eval _TAG = $(if ${TAG}, ${TAG}, develop))
+	@set -e; \
+	test -d $(ROOT_DIR)/../deploy/kustomize/kustomize/overlays/${_TAG} || { echo "unknown overlay: ${_TAG}" >&2; exit 1; }; \
+	mkdir -p $(ROOT_DIR)/temp/kustomize; \
+	cd $(ROOT_DIR)/../deploy/kustomize/kustomize/overlays/${_TAG}; \
+	kustomize build > $(ROOT_DIR)/temp/kustomize.yaml; \
+	echo "rendered: $(ROOT_DIR)/temp/kustomize.yaml"
 
 # Deploy image and yaml to current kubectl environment.
+# This target performs a real apply and must only be run against an intended cluster.
 .PHONY: deploy
-deploy:
-	$(eval _TAG = $(if ${TAG},  ${TAG}, develop))
+deploy: kustomize.render
+	$(eval _TAG = $(if ${TAG}, ${TAG}, develop))
 	@set -e; \
-	mkdir -p $(ROOT_DIR)/temp/kustomize;\
-	cd $(ROOT_DIR)/manifest/deploy/kustomize/overlays/${_TAG};\
-	kustomize build > $(ROOT_DIR)/temp/kustomize.yaml;\
-	kubectl   apply -f $(ROOT_DIR)/temp/kustomize.yaml; \
-	kubectl   patch -n $(NAMESPACE) deployment/$(DEPLOY_NAME) -p "{\"spec\":{\"template\":{\"metadata\":{\"labels\":{\"date\":\"$(shell date +%s)\"}}}}}";
+	kubectl apply -f $(ROOT_DIR)/temp/kustomize.yaml; \
+	kubectl patch -n $(NAMESPACE) deployment/$(DEPLOY_NAME) -p "{\"spec\":{\"template\":{\"metadata\":{\"labels\":{\"date\":\"$(shell date +%s)\"}}}}}";

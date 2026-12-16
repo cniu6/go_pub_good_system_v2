@@ -1,0 +1,24 @@
+# Build context whitelist: only the release binary and Docker assets.
+# Everything else (source, config, certs, runtime data, logs, .env) is excluded.
+*
+
+!build
+!build/hotgo
+
+!deploy
+!deploy/docker
+!deploy/docker/Dockerfile
+!deploy/docker/entrypoint.sh
+!deploy/docker/docker.sh
+
+# Hard denials in case a broader rule is added later.
+**/config.yaml
+**/*.pem
+**/*.key
+**/*.crt
+**/storage
+**/logs
+**/node_modules
+**/.git
+**/.env
+**/.env.*

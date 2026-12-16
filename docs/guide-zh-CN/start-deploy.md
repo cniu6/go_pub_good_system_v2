@@ -3,6 +3,8 @@
 目录
 
 - 一键打包（推荐）
+- 安全隔离打包与升级
+- 容器与 Kubernetes
 - 手动编译
 - 产物结构
 - 生产入口配置
@@ -12,7 +14,7 @@
 
 ### 一键打包（推荐）
 
-项目根目录的 `build.bat` 只交叉编译一个 Linux amd64 目标：每次先清空根目录 `build/`，构建前端并用 GoFrame `gres` 压缩、嵌入静态资源，编译后再使用 UPX `--lzma` 压缩和校验 `hotgo`。本地开发继续使用开发环境配置和 `go run`，不额外生成 Windows 或其他架构的可执行文件。
+项目根目录的 `build.bat` 只交叉编译一个 Linux amd64 目标：先在系统临时目录复制源码、构建前端并用 GoFrame `gres` 压缩、嵌入静态资源，编译再用 UPX `--lzma` 压缩和校验 `hotgo`。所有中间产物都在隔离临时目录中，**不会清空根目录 `build/`，也不会删除旧运行数据**。本地开发继续使用开发环境配置和 `go run`。
 
 ```bat
 REM Vite 自动读取 web/.env.production
@@ -21,6 +23,17 @@ build.bat
 REM 复用按当前 web/.env.production 构建的 web/dist
 build.bat skipweb
 ```
+
+安全隔离打包调用方法（主代理最终本机新包也按此方式）：
+
+1. 先确认 `web/.env.production` 的 `VITE_PUBLIC_PATH` 与 `VITE_GLOB_API_URL_PREFIX`。`build.bat` 不接收入口参数；如需不同入口，改该文件并重新构建前端。
+2. 默认输出目录是项目根的 `build/`。可用环境变量 `BUILD_OUT` 指定**项目目录之外**的独立发布目录，工具会拒绝指向项目内部、`server/`、`web/` 的危险路径。示例：
+   ```bat
+   set BUILD_OUT=C:\release\hotgo-prod
+   build.bat
+   ```
+3. 构建先在 `%TEMP%\hotgo-build-<guid>` 完成：前端产物不匹配、编译/UPX 失败时直接退出，旧发布目录保持不变。成功后 `server/tools/packrelease` 只覆盖 `hotgo` 和配置文件，并用旧 `config/config.yaml` 作为基准增量合并；`cert/`、`cache/`、`diskqueue/`、`logs/`、上传文件等运行数据不会删除。
+4. 升级前仍建议自行备份数据库与 `config/`、`logs/`；本脚本只保证不删除旧数据，不负责回滚数据库结构变更。
 
 前端和后端入口都从 `web/.env.production` 读取：`VITE_PUBLIC_PATH` 控制前端静态资源基路径，`VITE_GLOB_API_URL_PREFIX` 控制前端 API 与后端管理路由前缀，两者可按部署路径分别设置；后端 WebSocket、swagger 和 api.json 从 API 前缀派生。BAT 不接收入口参数、不覆盖 Vite 环境变量。
 
@@ -37,7 +50,37 @@ build.bat skipweb
 
 前端生产构建会压缩 HTML、JavaScript 和 CSS；前后端应用代码及前端资源合并在 `build/hotgo`。运行配置、模板、插件数据、日志、上传文件等仍保留在 `build/config/` 和 `build/logs/`，因此是“前后端一个可执行文件”，不是整个部署只有一个文件。
 
-打包时 `deploy/pack_config.ps1` 从同一个 `.env.production` 读取入口，自动把 `build/config/config.yaml` 切换到生产模式：`system.mode=product`、`debug=false`，并同步设置 `router.admin.prefix`、`router.websocket.prefix`、`server.openapiPath` 和 `server.swaggerPath`。
+打包时 `server/tools/packrelease` 从同一个 `.env.production` 读取入口，按 YAML 结构增量更新输出目录的 `config/config.yaml`：`system.mode=product`、`debug=false`，并同步 `router.admin.prefix`、`router.admin.publicPath`、`router.websocket.prefix`、`server.openapiPath` 和 `server.swaggerPath`。数据库地址、令牌密钥、证书路径、上传路径等用户值会保留；`router.admin.exceptAuth` 若已有列表，只补齐缺失的会话相关项（`/site/sessionList`、`/site/kickSession`、`/site/updateLoginMode`），不删除已有项。旧配置缺少 `rateLimit` 时不写入空默认值，运行时继续按既有逻辑兼容 `router.admin.loginRateLimit.trustedProxies`。前端产物中的 API 前缀与 `.env.production` 不一致会中止打包并提示重新构建，避免前后端入口错配。
+
+### 安全隔离打包与升级
+
+- 每次打包只替换发布目录中的 `hotgo` 与配置模板文件，`config/config.yaml` 用旧文件做基准增量更新，绝不 `rd /s /q` 整个输出目录。
+- `config/storage/cert/`、`config/storage/cache/`、`config/storage/diskqueue/`、`logs/` 中的证书、缓存、磁盘队列和日志均保留；磁盘队列旧布局 `config/storage/diskqueue/<group>/_delay`、`_dead` 与 `queue.disk.path` 自定义路径一并保留。
+- 使用 `build.bat skipweb` 时，`packrelease` 会先校验 `web/dist/index.html` 引用的 `app.config.js` 路径和 `app.config.js` 中的 API 前缀；不匹配则拒绝覆盖旧输出。
+- 升级旧部署：先保留旧 `build/config` 与 `build/logs`，运行新包后检查 `config.yaml` 是否补齐会话相关 `exceptAuth`。若修改了 `.env.production` 的入口前缀，打包时会明确提示旧→新；Linux 程序与配置必须一起切换，回滚时同时恢复旧程序和旧配置，不要只回滚其中一项。
+- CZ88 外部 IP 库不是仓库自带资源：如使用 `system.ipMethod=cz88`，需自行取得有使用权的 UTF-8 QQWry 数据并放到运行时 `config/ip/qqwry-utf8.dat`；镜像中不烘焙该数据，升级时保留 `config/ip/`。默认 `whois` 模式不依赖该文件。
+- 静态检查：`cd server && go test ./tools/deploycheck ./tools/packrelease ./tools/packfrontend`，验证 Dockerfile 不烘焙密钥/证书/运行数据、entrypoint 前台 exec、路径一致及配置合并规则；该检查不调用 Docker、kubectl 或外网。
+
+### 容器与 Kubernetes
+
+Docker 镜像只包含 `build/hotgo` 和 `deploy/docker/entrypoint.sh`，`.dockerignore` 排除 `config.yaml`、证书、存储、日志、`.env` 和源码缓存。容器以前台 `exec ./hotgo` 运行，不使用后台进程加 `tail` 保活。运行配置必须在启动时挂载：
+
+```shell
+docker run --rm -p 8000:8000 \
+  -v /srv/hotgo/config:/app/config:ro \
+  -v /srv/hotgo/logs:/app/logs \
+  hotgo:tag
+```
+
+镜像构建入口为 `server/Makefile` 的 `make image tag=...`：`gf docker` 从 `server/` 运行，`cmd_docker.go` 自动将构建上下文识别为项目根，以便 `.dockerignore` 与 Dockerfile 的 `build/hotgo`、`deploy/docker/` 路径一致；先运行 `build.bat` 准备可执行文件。
+
+`deploy/kustomize/kustomize/` 的 base/overlay 可离线渲染检查，不执行 apply：
+
+```shell
+cd server && make kustomize.render TAG=develop
+```
+
+overlay 中的 ConfigMap 仅提供最小非敏感示例；真实 `config.yaml`、证书和 Secret 应通过独立 ConfigMap/Secret 或卷挂载注入，不要把凭据写入镜像或源码。`make deploy` 会执行真实 `kubectl apply`，仅在确认目标集群后运行。
 
 ### 手动编译（前端外置）
 

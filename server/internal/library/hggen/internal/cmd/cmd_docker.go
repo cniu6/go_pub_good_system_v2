@@ -49,7 +49,7 @@ You should have docker installed, and there must be a Dockerfile in the root of 
 `
 	cDockerMainBrief        = `main file path for "gf build", it's "main.go" in default. empty string for no binary build`
 	cDockerBuildBrief       = `binary build options before docker image build, it's "-a amd64 -s linux" in default`
-	cDockerFileBrief        = `file path of the Dockerfile. it's "manifest/docker/Dockerfile" in default`
+	cDockerFileBrief        = `file path of the Dockerfile. it's "deploy/docker/Dockerfile" in default`
 	cDockerShellBrief       = `path of the shell file which is executed before docker build`
 	cDockerPushBrief        = `auto push the docker image to docker registry if "-t" option passed`
 	cDockerTagBrief         = `full tag for this docker, pattern like "xxx.xxx.xxx/image:tag"`
@@ -79,8 +79,8 @@ func init() {
 type cDockerInput struct {
 	g.Meta      `name:"docker" config:"gfcli.docker"`
 	Main        string   `name:"MAIN" arg:"true" brief:"{cDockerMainBrief}" d:"main.go"`
-	File        string   `name:"file"        short:"f"  brief:"{cDockerFileBrief}"  d:"manifest/docker/Dockerfile"`
-	Shell       string   `name:"shell"       short:"s"  brief:"{cDockerShellBrief}" d:"manifest/docker/docker.sh"`
+	File        string   `name:"file"        short:"f"  brief:"{cDockerFileBrief}"  d:"deploy/docker/Dockerfile"`
+	Shell       string   `name:"shell"       short:"s"  brief:"{cDockerShellBrief}" d:"deploy/docker/docker.sh"`
 	Build       string   `name:"build"       short:"b"  brief:"{cDockerBuildBrief}"`
 	Tag         string   `name:"tag"         short:"t"  brief:"{cDockerTagBrief}"`
 	TagName     string   `name:"tagName"     short:"tn" brief:"{cDockerTagNameBrief}"     v:"required-with:TagPrefixes"`
@@ -117,6 +117,7 @@ func (c cDocker) Index(ctx context.Context, in cDockerInput) (out *cDockerOutput
 			return
 		}
 	}
+
 	// Docker build.
 	var (
 		dockerBuildOptions string

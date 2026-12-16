@@ -1,5 +1,6 @@
-#!/bin/bash
+#!/bin/sh
 
-cd /app && ./hotgo &
-echo "hotgo start all server.."
-tail -f /dev/null
+set -e
+
+cd /app
+exec ./hotgo

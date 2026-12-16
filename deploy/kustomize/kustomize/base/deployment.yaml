@@ -15,7 +15,24 @@ spec:
         app: template-single
     spec:
       containers:
-        - name : main
-          image: template-single
-          imagePullPolicy: Always
-
+        - name: main
+          image: template-single:develop
+          imagePullPolicy: IfNotPresent
+          ports:
+            - name: http
+              containerPort: 8000
+          # Runtime config and logs are injected at run time. The image
+          # itself contains only the binary and entrypoint.
+          volumeMounts:
+            - name: config
+              mountPath: /app/config/config.yaml
+              subPath: config.yaml
+              readOnly: true
+            - name: logs
+              mountPath: /app/logs
+      volumes:
+        - name: config
+          configMap:
+            name: template-single-configmap
+        - name: logs
+          emptyDir: {}

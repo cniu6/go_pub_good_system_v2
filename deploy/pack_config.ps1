@@ -1,4 +1,9 @@
-﻿param(
+﻿<#
+    DEPRECATED: build.bat now uses server/tools/packrelease for safe, isolated
+    config merging. This script is kept only for manual -ValidateOnly checks of
+    web/.env.production and web/dist. It never writes config.yaml.
+#>
+param(
     [string]$Path,
     [Parameter(Mandatory=$true)][string]$FrontendEnvPath,
     [string]$FrontendDistPath,

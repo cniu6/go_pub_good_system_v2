@@ -3,12 +3,16 @@ kind: ConfigMap
 metadata:
   name: template-single-configmap
 data:
+  # Minimal, non-secret example config. Production values/secrets must be
+  # supplied by a separate ConfigMap/Secret or mounted file, never baked in.
   config.yaml: |
+    system:
+      mode: "product"
+      debug: false
     server:
-      address:     ":8000"
+      address: ":8000"
       openapiPath: "/api.json"
       swaggerPath: "/swagger"
-
     logger:
-      level : "all"
+      level: "all"
       stdout: true
