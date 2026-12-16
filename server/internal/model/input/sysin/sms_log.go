@@ -10,6 +10,8 @@ import (
 	"hotgo/internal/consts"
 	"hotgo/internal/model/entity"
 	"hotgo/internal/model/input/form"
+	"hotgo/utility/validate"
+	"strings"
 
 	"github.com/gogf/gf/v2/errors/gerror"
 	"github.com/gogf/gf/v2/os/gtime"
@@ -69,12 +71,41 @@ type SmsLogStatusInp struct {
 
 type SmsLogStatusModel struct{}
 
+// 验证码用途只能在服务端确定，客户端不能通过请求字段切换。
+const (
+	CodeScopeBusiness = "business"
+	CodeScopeBind     = "bind"
+	CodeScopeTest     = "test"
+)
+
 // SendCodeInp 发送验证码
 type SendCodeInp struct {
 	Event    string `json:"event"     description:"事件"`  // 必填
 	Mobile   string `json:"mobile"    description:"手机号"` // 必填
 	Code     string `json:"-"         description:"验证码或短信内容"`
 	Template string `json:"-"         description:"发信模板 "`
+	// Scope 标记验证码用途；由 service 层按调用入口固定，客户端不能通过 JSON 传入。
+	Scope string `json:"-" description:"验证码用途"`
+	// Target 仅在绑定验证码中使用，绑定目标由登录用户指定的新手机号决定。
+	Target string `json:"-" description:"绑定目标"`
+	// OperatorId 仅在绑定验证码中使用，核对人固定为发送时的登录用户。
+	OperatorId int64 `json:"-" description:"绑定操作人"`
+}
+
+// SendBindSmsInp 发送换绑/首次绑定手机号验证码
+type SendBindSmsInp struct {
+	Mobile string `json:"mobile" v:"required#换绑手机号不能为空" description:"新手机号"`
+}
+
+func (in *SendBindSmsInp) Filter(ctx context.Context) (err error) {
+	in.Mobile = strings.TrimSpace(in.Mobile)
+	if in.Mobile == "" {
+		return gerror.New("换绑手机号不能为空")
+	}
+	if !validate.IsChineseMobile(in.Mobile) {
+		return gerror.New("手机号码不正确")
+	}
+	return nil
 }
 
 // VerifyCodeInp 效验验证码

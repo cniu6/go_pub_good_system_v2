@@ -229,6 +229,8 @@ type (
 		List(ctx context.Context, in *sysin.EmsLogListInp) (list []*sysin.EmsLogListModel, totalCount int, err error)
 		// Send 发送邮件
 		Send(ctx context.Context, in *sysin.SendEmsInp) (err error)
+		// SendBindCode 向新邮箱发送绑定验证码
+		SendBindCode(ctx context.Context, in *sysin.SendBindEmsInp) (err error)
 		// GetTemplate 获取指定邮件模板
 		GetTemplate(ctx context.Context, template string, config *model.EmailConfig) (val string, err error)
 		// AllowSend 是否允许发送
@@ -393,6 +395,8 @@ type (
 		List(ctx context.Context, in *sysin.SmsLogListInp) (list []*sysin.SmsLogListModel, totalCount int, err error)
 		// SendCode 发送验证码
 		SendCode(ctx context.Context, in *sysin.SendCodeInp) (err error)
+		// SendBindCode 向新手机号发送绑定验证码
+		SendBindCode(ctx context.Context, in *sysin.SendBindSmsInp) (err error)
 		// GetTemplate 获取指定短信模板
 		GetTemplate(ctx context.Context, template string, config *model.SmsConfig) (val string, err error)
 		// AllowSend 是否允许发送

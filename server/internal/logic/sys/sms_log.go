@@ -7,6 +7,9 @@ package sys
 
 import (
 	"context"
+	"strings"
+	"time"
+
 	"github.com/gogf/gf/v2/errors/gerror"
 	"github.com/gogf/gf/v2/frame/g"
 	"github.com/gogf/gf/v2/net/ghttp"
@@ -14,13 +17,15 @@ import (
 	"github.com/gogf/gf/v2/util/grand"
 	"hotgo/internal/consts"
 	"hotgo/internal/dao"
+	"hotgo/internal/library/contexts"
 	"hotgo/internal/library/location"
 	"hotgo/internal/library/sms"
 	"hotgo/internal/model"
 	"hotgo/internal/model/entity"
+	"hotgo/internal/model/input/adminin"
 	"hotgo/internal/model/input/sysin"
 	"hotgo/internal/service"
-	"time"
+	"hotgo/utility/validate"
 )
 
 type sSysSmsLog struct{}
@@ -90,22 +95,101 @@ func (s *sSysSmsLog) List(ctx context.Context, in *sysin.SmsLogListInp) (list []
 	return
 }
 
+// SendBindCode 向用户指定的新手机号发送绑定验证码，首次绑定和换绑共用目标值。
+func (s *sSysSmsLog) SendBindCode(ctx context.Context, in *sysin.SendBindSmsInp) (err error) {
+	if in == nil {
+		return gerror.New("换绑手机号不能为空")
+	}
+	if err = in.Filter(ctx); err != nil {
+		return
+	}
+	memberId := contexts.GetUserId(ctx)
+	if memberId <= 0 {
+		return gerror.New("用户身份异常，请重新登录！")
+	}
+	if err = s.ensureBindTarget(ctx, memberId, in.Mobile); err != nil {
+		return
+	}
+	if err = service.AdminMember().VerifyUnique(ctx, &adminin.VerifyUniqueInp{
+		Id:    memberId,
+		Where: g.Map{dao.AdminMember.Columns().Mobile: in.Mobile},
+	}); err != nil {
+		return gerror.Wrap(err, "校验手机号唯一性失败")
+	}
+	return s.SendCode(ctx, &sysin.SendCodeInp{
+		Event:      consts.SmsTemplateBind,
+		Mobile:     in.Mobile,
+		Scope:      sysin.CodeScopeBind,
+		Target:     in.Mobile,
+		OperatorId: memberId,
+	})
+}
+
+// ensureBindTarget 一次读取当前账号的手机号，确认账号存在且新旧目标不同。
+func (s *sSysSmsLog) ensureBindTarget(ctx context.Context, memberId int64, target string) error {
+	value, err := dao.AdminMember.Ctx(ctx).
+		Fields(dao.AdminMember.Columns().Mobile).
+		Where(dao.AdminMember.Columns().Id, memberId).
+		Value()
+	if err != nil {
+		return gerror.Wrap(err, "读取当前绑定手机号失败")
+	}
+	if value == nil || value.IsNil() {
+		return gerror.New("用户信息不存在")
+	}
+	// 首次绑定时数据库可能保存 NULL 或空串，两者都视为未绑定。
+	current := strings.TrimSpace(value.String())
+	if current != "" && current == target {
+		return gerror.New("新旧手机号不能一样")
+	}
+	return nil
+}
+
 // SendCode 发送验证码
 func (s *sSysSmsLog) SendCode(ctx context.Context, in *sysin.SendCodeInp) (err error) {
+	if in == nil {
+		return gerror.New("短信发送参数不能为空")
+	}
+	in.Mobile = strings.TrimSpace(in.Mobile)
 	if in.Event == "" {
 		err = gerror.New("事件不能为空")
 		return
 	}
-
-	if in.Mobile == "" {
-		err = gerror.New("手机号不能为空")
-		return
+	if !validate.IsChineseMobile(in.Mobile) {
+		return gerror.New("手机号码不正确")
 	}
+	scope := in.Scope
+	if scope == "" {
+		scope = sysin.CodeScopeBusiness
+	}
+	if scope != sysin.CodeScopeBusiness && scope != sysin.CodeScopeBind && scope != sysin.CodeScopeTest {
+		return gerror.New("验证码用途不合法")
+	}
+	if scope == sysin.CodeScopeBind {
+		in.Target = strings.TrimSpace(in.Target)
+		if in.Target != in.Mobile {
+			return gerror.New("绑定目标与接收号码不一致")
+		}
+		if in.OperatorId <= 0 {
+			return gerror.New("绑定操作人不能为空")
+		}
+	} else {
+		in.Target = ""
+		in.OperatorId = 0
+	}
+	// 测试事件强制使用隔离用途，避免测试码被业务接口核销。
+	if in.Event == consts.SmsTemplateCode && scope == sysin.CodeScopeTest {
+		// 保留测试用途
+	} else if in.Event == consts.SmsTemplateCode && scope != sysin.CodeScopeTest {
+		return gerror.New("通用验证码不能用于业务发送")
+	}
+	in.Scope = scope
 
 	var models *entity.SysSmsLog
 	if err = dao.SysSmsLog.Ctx(ctx).
 		Where(dao.SysSmsLog.Columns().Event, in.Event).
 		Where(dao.SysSmsLog.Columns().Mobile, in.Mobile).
+		WhereLike(dao.SysSmsLog.Columns().Code, codeDigestPrefix+"%").
 		OrderDesc(dao.SysSmsLog.Columns().Id).
 		Scan(&models); err != nil {
 		err = gerror.Wrap(err, consts.ErrorORM)
@@ -127,20 +211,34 @@ func (s *sSysSmsLog) SendCode(ctx context.Context, in *sysin.SendCodeInp) (err e
 
 	in.Code = grand.Digits(6)
 
-	if err = sms.New(config.SmsDrive).SendCode(ctx, in); err != nil {
+	drive, err := sms.New(config.SmsDrive)
+	if err != nil {
+		return gerror.Wrap(err, "初始化短信驱动失败")
+	}
+	if err = drive.SendCode(ctx, in); err != nil {
+		return
+	}
+
+	salt, err := newCodeSalt()
+	if err != nil {
+		return
+	}
+	storedCode, err := hashCode(ctx, in.Code, salt, in.Scope, in.Target, in.OperatorId)
+	if err != nil {
 		return
 	}
 
 	var data = new(entity.SysSmsLog)
 	data.Event = in.Event
 	data.Mobile = in.Mobile
-	data.Code = in.Code
+	data.Code = storedCode
+	data.Times = 0
 	data.Ip = location.GetClientIp(ghttp.RequestFromCtx(ctx))
 	data.Status = consts.CodeStatusNotUsed
 	data.CreatedAt = gtime.Now()
 	data.UpdatedAt = gtime.Now()
 
-	_, err = dao.SysSmsLog.Ctx(ctx).Data(data).OmitEmptyData().Insert()
+	_, err = dao.SysSmsLog.Ctx(ctx).Data(data).Insert()
 	return
 }
 
@@ -231,14 +329,19 @@ func (s *sSysSmsLog) NowDayIpSendCount(ctx context.Context, event string) (count
 
 // VerifyCode 效验验证码
 func (s *sSysSmsLog) VerifyCode(ctx context.Context, in *sysin.VerifyCodeInp) (err error) {
+	if in == nil {
+		return gerror.New("验证码参数不能为空")
+	}
+	in.Mobile = strings.TrimSpace(in.Mobile)
 	if in.Event == "" {
 		err = gerror.New("事件不能为空")
 		return
 	}
-
-	if in.Mobile == "" {
-		err = gerror.New("手机号不能为空")
-		return
+	if !validate.IsChineseMobile(in.Mobile) {
+		return gerror.New("手机号码不正确")
+	}
+	if in.Code == "" {
+		return gerror.New("验证码不能为空")
 	}
 
 	config, err := service.SysConfig().GetSms(ctx)
@@ -246,9 +349,27 @@ func (s *sSysSmsLog) VerifyCode(ctx context.Context, in *sysin.VerifyCodeInp) (e
 		return
 	}
 
+	// 绑定操作人由登录上下文决定；客户端传入的核销人/标记字段不存在。
+	scope, target, operatorId := sysin.CodeScopeBusiness, "", int64(0)
+	if in.Event == consts.SmsTemplateBind {
+		scope = sysin.CodeScopeBind
+		target = in.Mobile
+		operatorId = contexts.GetUserId(ctx)
+		if operatorId <= 0 {
+			return gerror.New("用户身份异常，请重新登录！")
+		}
+	} else if in.Event == consts.SmsTemplateCode {
+		return gerror.New("该验证码不能用于业务核销")
+	}
+
 	var models *entity.SysSmsLog
 	cols := dao.SysSmsLog.Columns()
-	if err = dao.SysSmsLog.Ctx(ctx).Where(cols.Event, in.Event).Where(cols.Mobile, in.Mobile).OrderDesc(cols.Id).Scan(&models); err != nil {
+	if err = dao.SysSmsLog.Ctx(ctx).
+		Where(cols.Event, in.Event).
+		Where(cols.Mobile, in.Mobile).
+		WhereLike(cols.Code, codeDigestPrefix+"%").
+		OrderDesc(cols.Id).
+		Scan(&models); err != nil {
 		err = gerror.Wrap(err, consts.ErrorORM)
 		return
 	}
@@ -263,11 +384,9 @@ func (s *sSysSmsLog) VerifyCode(ctx context.Context, in *sysin.VerifyCodeInp) (e
 		return
 	}
 
-	if in.Event != consts.SmsTemplateCode {
-		if models.Status == consts.CodeStatusUsed {
-			err = gerror.New("验证码已使用，请重新发送！")
-			return
-		}
+	if models.Status == consts.CodeStatusUsed {
+		err = gerror.New("验证码已使用，请重新发送！")
+		return
 	}
 
 	if gtime.Now().After(models.CreatedAt.Add(time.Second * time.Duration(config.SmsCodeExpire))) {
@@ -275,17 +394,16 @@ func (s *sSysSmsLog) VerifyCode(ctx context.Context, in *sysin.VerifyCodeInp) (e
 		return
 	}
 
-	if models.Code != in.Code {
+	if !verifyCodeDigest(ctx, models.Code, in.Code, scope, target, operatorId) {
 		_, _ = dao.SysSmsLog.Ctx(ctx).WherePri(models.Id).Increment(cols.Times, 1)
 		err = gerror.New("验证码错误！")
 		return
 	}
 
-	mod := dao.SysSmsLog.Ctx(ctx).WherePri(models.Id)
-	if in.Event != consts.SmsTemplateCode {
-		// 非通用事件验证码需原子消费，防止并发请求同时通过"未使用"检查导致重放
-		mod = mod.Where(cols.Status, consts.CodeStatusNotUsed)
-	}
+	// 所有验证码统一原子消费，防止并发请求同时通过"未使用"检查导致重放
+	mod := dao.SysSmsLog.Ctx(ctx).WherePri(models.Id).
+		Where(cols.Status, consts.CodeStatusNotUsed).
+		Where(cols.Times, models.Times)
 	result, err := mod.Data(g.Map{
 		cols.Times:     models.Times + 1,
 		cols.Status:    consts.CodeStatusUsed,

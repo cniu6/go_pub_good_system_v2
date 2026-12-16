@@ -87,6 +87,12 @@ func IsMobile(mobile string) bool {
 	return reg.MatchString(mobile)
 }
 
+// IsChineseMobile 是否为中国大陆11位手机号。
+// 注册/登录/换绑使用严格格式，避免旧版 IsMobile 匹配 6~14 位国际号码。
+func IsChineseMobile(mobile string) bool {
+	return regexp.MustCompile(`^1[3-9]\d{9}$`).MatchString(mobile)
+}
+
 // IsEmail 是否为邮箱地址
 func IsEmail(email string) bool {
 	// pattern := `^[0-9a-z][_.0-9a-z-]{0,31}@([0-9a-z][0-9a-z-]{0,30}[0-9a-z].){1,4}[a-z]{2,4}$` //匹配电子邮箱

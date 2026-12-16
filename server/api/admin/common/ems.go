@@ -7,6 +7,7 @@ package common
 
 import (
 	"github.com/gogf/gf/v2/frame/g"
+	"hotgo/internal/model/input/sysin"
 )
 
 // SendTestEmailReq 发送测试邮件
@@ -21,6 +22,7 @@ type SendTestEmailRes struct {
 // SendBindEmsReq 发送换绑邮件
 type SendBindEmsReq struct {
 	g.Meta `path:"/ems/sendBind" tags:"邮件" method:"post" summary:"发送换绑邮件"`
+	sysin.SendBindEmsInp
 }
 
 type SendBindEmsRes struct {

@@ -30,6 +30,8 @@ import (
 	"hotgo/internal/model/input/adminin"
 	"hotgo/internal/model/input/sysin"
 	"hotgo/internal/service"
+	"strings"
+
 	"hotgo/utility/convert"
 	"hotgo/utility/tree"
 	"hotgo/utility/validate"
@@ -200,7 +202,9 @@ func (s *sAdminMember) UpdateEmail(ctx context.Context, in *adminin.MemberUpdate
 		return
 	}
 
-	if mb.Email == in.Email {
+	in.Email = strings.TrimSpace(in.Email)
+	currentEmail := strings.TrimSpace(mb.Email)
+	if currentEmail == in.Email {
 		err = gerror.New("新旧邮箱不能一样")
 		return
 	}
@@ -258,12 +262,14 @@ func (s *sAdminMember) UpdateMobile(ctx context.Context, in *adminin.MemberUpdat
 		return
 	}
 
-	if mb.Mobile == in.Mobile {
+	in.Mobile = strings.TrimSpace(in.Mobile)
+	currentMobile := strings.TrimSpace(mb.Mobile)
+	if currentMobile == in.Mobile {
 		err = gerror.New("新旧手机号不能一样")
 		return
 	}
 
-	if !validate.IsMobile(in.Mobile) {
+	if !validate.IsChineseMobile(in.Mobile) {
 		err = gerror.New("手机号码不正确")
 		return
 	}

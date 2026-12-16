@@ -8,6 +8,8 @@ package sys
 import (
 	"context"
 	"fmt"
+	"strings"
+
 	"hotgo/internal/consts"
 	"hotgo/internal/dao"
 	"hotgo/internal/library/contexts"
@@ -15,6 +17,7 @@ import (
 	"hotgo/internal/library/location"
 	"hotgo/internal/model"
 	"hotgo/internal/model/entity"
+	"hotgo/internal/model/input/adminin"
 	"hotgo/internal/model/input/sysin"
 	"hotgo/internal/service"
 	"hotgo/utility/charset"
@@ -116,13 +119,90 @@ func (s *sSysEmsLog) List(ctx context.Context, in *sysin.EmsLogListInp) (list []
 	return
 }
 
+// SendBindCode 向用户指定的新邮箱发送绑定验证码，首次绑定和换绑共用目标值。
+func (s *sSysEmsLog) SendBindCode(ctx context.Context, in *sysin.SendBindEmsInp) (err error) {
+	if in == nil {
+		return gerror.New("换绑邮箱不能为空")
+	}
+	if err = in.Filter(ctx); err != nil {
+		return
+	}
+	memberId := contexts.GetUserId(ctx)
+	if memberId <= 0 {
+		return gerror.New("用户身份异常，请重新登录！")
+	}
+	if err = s.ensureBindTarget(ctx, memberId, in.Email); err != nil {
+		return
+	}
+	if err = service.AdminMember().VerifyUnique(ctx, &adminin.VerifyUniqueInp{
+		Id:    memberId,
+		Where: g.Map{dao.AdminMember.Columns().Email: in.Email},
+	}); err != nil {
+		return gerror.Wrap(err, "校验邮箱唯一性失败")
+	}
+	return s.Send(ctx, &sysin.SendEmsInp{
+		Event:      consts.EmsTemplateBind,
+		Email:      in.Email,
+		Scope:      sysin.CodeScopeBind,
+		Target:     in.Email,
+		OperatorId: memberId,
+	})
+}
+
+// ensureBindTarget 一次读取当前账号的邮箱，确认账号存在且新旧目标不同。
+func (s *sSysEmsLog) ensureBindTarget(ctx context.Context, memberId int64, target string) error {
+	value, err := dao.AdminMember.Ctx(ctx).
+		Fields(dao.AdminMember.Columns().Email).
+		Where(dao.AdminMember.Columns().Id, memberId).
+		Value()
+	if err != nil {
+		return gerror.Wrap(err, "读取当前绑定邮箱失败")
+	}
+	if value == nil || value.IsNil() {
+		return gerror.New("用户信息不存在")
+	}
+	// 首次绑定时数据库可能保存 NULL 或空串，两者都视为未绑定。
+	current := strings.TrimSpace(value.String())
+	if current != "" && current == target {
+		return gerror.New("新旧邮箱不能一样")
+	}
+	return nil
+}
+
 // Send 发送邮件
 func (s *sSysEmsLog) Send(ctx context.Context, in *sysin.SendEmsInp) (err error) {
+	if in == nil {
+		return gerror.New("邮件发送参数不能为空")
+	}
+	in.Email = strings.TrimSpace(in.Email)
+	if in.Event == "" || in.Email == "" {
+		return gerror.New("邮件事件或收件人不能为空")
+	}
+	scope := in.Scope
+	if scope == "" {
+		scope = sysin.CodeScopeBusiness
+	}
+	if scope != sysin.CodeScopeBusiness && scope != sysin.CodeScopeBind && scope != sysin.CodeScopeTest {
+		return gerror.New("验证码用途不合法")
+	}
+	if scope == sysin.CodeScopeBind {
+		in.Target = strings.TrimSpace(in.Target)
+		if in.Target != in.Email || in.OperatorId <= 0 {
+			return gerror.New("绑定目标或操作人不合法")
+		}
+	} else {
+		in.Target = ""
+		in.OperatorId = 0
+	}
+	in.Scope = scope
+
 	var models *entity.SysEmsLog
+	cols := dao.SysEmsLog.Columns()
 	if err = dao.SysEmsLog.Ctx(ctx).
-		Where("event", in.Event).
-		Where("email", in.Email).
-		OrderDesc(dao.SysEmsLog.Columns().Id).
+		Where(cols.Event, in.Event).
+		Where(cols.Email, in.Email).
+		WhereLike(cols.Code, codeDigestPrefix+"%").
+		OrderDesc(cols.Id).
 		Scan(&models); err != nil {
 		err = gerror.Wrap(err, consts.ErrorORM)
 		return
@@ -185,17 +265,30 @@ func (s *sSysEmsLog) Send(ctx context.Context, in *sysin.SendEmsInp) (err error)
 		return
 	}
 
+	storedCode := in.Code
+	if consts.IsCodeEmsTemplate(in.Event) && in.Code != "" {
+		salt, saltErr := newCodeSalt()
+		if saltErr != nil {
+			return saltErr
+		}
+		storedCode, err = hashCode(ctx, in.Code, salt, in.Scope, in.Target, in.OperatorId)
+		if err != nil {
+			return
+		}
+	}
+
 	var data = new(entity.SysEmsLog)
 	data.Event = in.Event
 	data.Email = in.Email
-	data.Content = in.Content
-	data.Code = in.Code
+	data.Content = redactCodeInContent(in.Content, in.Code)
+	data.Code = storedCode
+	data.Times = 0
 	data.Ip = location.GetClientIp(ghttp.RequestFromCtx(ctx))
 	data.Status = consts.CodeStatusNotUsed
 	data.CreatedAt = gtime.Now()
 	data.UpdatedAt = gtime.Now()
 
-	_, err = dao.SysEmsLog.Ctx(ctx).Data(data).OmitEmptyData().Insert()
+	_, err = dao.SysEmsLog.Ctx(ctx).Data(data).Insert()
 	return
 }
 
@@ -365,6 +458,10 @@ func (s *sSysEmsLog) NowDayIpSendCount(ctx context.Context, event string) (count
 
 // VerifyCode 效验验证码
 func (s *sSysEmsLog) VerifyCode(ctx context.Context, in *sysin.VerifyEmsCodeInp) (err error) {
+	if in == nil {
+		return gerror.New("验证码参数不能为空")
+	}
+	in.Email = strings.TrimSpace(in.Email)
 	if in.Event == "" {
 		err = gerror.New("事件不能为空")
 		return
@@ -373,10 +470,16 @@ func (s *sSysEmsLog) VerifyCode(ctx context.Context, in *sysin.VerifyEmsCodeInp)
 		err = gerror.New("邮箱不能为空")
 		return
 	}
+	if in.Code == "" {
+		return gerror.New("验证码不能为空")
+	}
 
 	if in.Event == consts.EmsTemplateResetPwd || in.Event == consts.EmsTemplateText {
 		err = gerror.Newf("事件类型无需验证:%v", in.Event)
 		return
+	}
+	if in.Event == consts.EmsTemplateCode {
+		return gerror.New("该验证码不能用于业务核销")
 	}
 
 	config, err := service.SysConfig().GetSmtp(ctx)
@@ -384,11 +487,24 @@ func (s *sSysEmsLog) VerifyCode(ctx context.Context, in *sysin.VerifyEmsCodeInp)
 		return
 	}
 
+	// 绑定操作人由登录上下文决定；客户端传入的核销人/标记字段不存在。
+	scope, target, operatorId := sysin.CodeScopeBusiness, "", int64(0)
+	if in.Event == consts.EmsTemplateBind {
+		scope = sysin.CodeScopeBind
+		target = in.Email
+		operatorId = contexts.GetUserId(ctx)
+		if operatorId <= 0 {
+			return gerror.New("用户身份异常，请重新登录！")
+		}
+	}
+
 	var models *entity.SysEmsLog
+	cols := dao.SysEmsLog.Columns()
 	if err = dao.SysEmsLog.Ctx(ctx).
-		Where(dao.SysEmsLog.Columns().Event, in.Event).
-		Where(dao.SysEmsLog.Columns().Email, in.Email).
-		OrderDesc(dao.SysEmsLog.Columns().Id).
+		Where(cols.Event, in.Event).
+		Where(cols.Email, in.Email).
+		WhereLike(cols.Code, codeDigestPrefix+"%").
+		OrderDesc(cols.Id).
 		Scan(&models); err != nil {
 		err = gerror.Wrap(err, consts.ErrorORM)
 		return err
@@ -404,11 +520,9 @@ func (s *sSysEmsLog) VerifyCode(ctx context.Context, in *sysin.VerifyEmsCodeInp)
 		return
 	}
 
-	if in.Event != consts.EmsTemplateCode {
-		if models.Status == consts.CodeStatusUsed {
-			err = gerror.New("验证码已使用，请重新发送！")
-			return
-		}
+	if models.Status == consts.CodeStatusUsed {
+		err = gerror.New("验证码已使用，请重新发送！")
+		return
 	}
 
 	if gtime.Now().After(models.CreatedAt.Add(time.Second * time.Duration(config.CodeExpire))) {
@@ -416,18 +530,16 @@ func (s *sSysEmsLog) VerifyCode(ctx context.Context, in *sysin.VerifyEmsCodeInp)
 		return
 	}
 
-	if models.Code != in.Code {
-		_, _ = dao.SysEmsLog.Ctx(ctx).Where(dao.SysEmsLog.Columns().Id, models.Id).Increment(dao.SysEmsLog.Columns().Times, 1)
+	if !verifyCodeDigest(ctx, models.Code, in.Code, scope, target, operatorId) {
+		_, _ = dao.SysEmsLog.Ctx(ctx).WherePri(models.Id).Increment(cols.Times, 1)
 		err = gerror.New("验证码错误！")
 		return
 	}
 
-	cols := dao.SysEmsLog.Columns()
-	mod := dao.SysEmsLog.Ctx(ctx).Where(cols.Id, models.Id)
-	if in.Event != consts.EmsTemplateCode {
-		// 非通用事件验证码需原子消费，防止并发请求同时通过"未使用"检查导致重放
-		mod = mod.Where(cols.Status, consts.CodeStatusNotUsed)
-	}
+	// 所有验证码统一原子消费，防止并发请求同时通过"未使用"检查导致重放
+	mod := dao.SysEmsLog.Ctx(ctx).Where(cols.Id, models.Id).
+		Where(cols.Status, consts.CodeStatusNotUsed).
+		Where(cols.Times, models.Times)
 	result, err := mod.Data(g.Map{
 		cols.Times:     models.Times + 1,
 		cols.Status:    consts.CodeStatusUsed,

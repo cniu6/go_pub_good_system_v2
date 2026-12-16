@@ -28,13 +28,13 @@ type MemberUpdateCashInp struct {
 
 type MemberUpdateEmailInp struct {
 	Email string `json:"email"  v:"required#换绑邮箱不能为空"       dc:"换绑邮箱"`
-	Code  string `json:"code" dc:"原邮箱验证码"`
+	Code  string `json:"code" dc:"新邮箱验证码"`
 }
 
 // MemberUpdateMobileInp 换绑手机号
 type MemberUpdateMobileInp struct {
 	Mobile string `json:"mobile"  v:"required#换绑手机号不能为空"       dc:"换绑手机号"`
-	Code   string `json:"code" dc:"原号码短信验证码"`
+	Code   string `json:"code" dc:"新手机号短信验证码"`
 }
 
 // GetIdByCodeInp 通过邀请码获取用户ID
