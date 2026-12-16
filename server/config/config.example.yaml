@@ -244,7 +244,7 @@ token:
 
 # 消息队列
 queue:
-  switch: true                                        # 队列开关，可选：true|false，默认为true
+  switch: true                                        # 队列开关，可选：true|false。显式 false 时停用生产与消费；未配置时兼容旧行为（默认开启）
   driver: "disk"                                      # 队列驱动，可选：disk|redis|rocketmq|kafka|rabbitmq|pgsql，默认为disk
   groupName: "hotgo"                                  # mq群组名称
   # 磁盘队列
@@ -254,6 +254,8 @@ queue:
     batchTime: 1                                      # 每1秒消息同步一次
     segmentSize: 10485760                             # 每个topic分片数据文件最大字节，默认10M
     segmentLimit: 3000                                # 每个topic最大分片数据文件数量，超出部分将会丢弃
+    retry: 5                                          # 消费失败最大重试次数，超过后进入 <path>/<groupName>/_dead/<topic>.jsonl
+    retryInterval: 1                                  # 首次退避秒数，之后指数增加，最长5分钟
   # redis，默认使用全局redis运行队列
   redis:
     timeout: 0                                        # 队列超时时间以秒为单位，0表示永不超时。如果队列在设定的超时时间内没有被消费，则会被销毁

@@ -173,8 +173,13 @@ func (s *sSysLoginLog) Push(ctx context.Context, in *sysin.LoginLogPushInp) {
 		models.Response = gjson.New(copied)
 	}
 
-	if err = queue.Push(consts.QueueLoginLogTopic, models); err != nil {
-		g.Log().Warningf(ctx, "push LoginLog err:%+v, models:%v", err, gjson.New(models).String())
+	if queue.Enabled() {
+		err = queue.Push(consts.QueueLoginLogTopic, models)
+	} else {
+		err = s.RealWrite(ctx, models)
+	}
+	if err != nil {
+		g.Log().Warningf(ctx, "写入登录日志失败 uid:%d err:%+v", models.MemberId, err)
 	}
 }
 

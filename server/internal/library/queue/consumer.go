@@ -38,9 +38,20 @@ func RegisterConsumer(cs Consumer) {
 	consumers.list[topic] = cs
 }
 
-// StartConsumersListener 启动所有已注册的消费者监听
+// StartConsumersListener 启动所有已注册的消费者监听。
+// queue.switch 显式为 false 时不启动任何消费。
 func StartConsumersListener(ctx context.Context) {
+	if !queueEnabled() {
+		Logger().Info(ctx, "queue switch is off, consumers not started")
+		return
+	}
+	consumers.Lock()
+	list := make([]Consumer, 0, len(consumers.list))
 	for _, c := range consumers.list {
+		list = append(list, c)
+	}
+	consumers.Unlock()
+	for _, c := range list {
 		go func(c Consumer) {
 			consumerListen(ctx, c)
 		}(c)

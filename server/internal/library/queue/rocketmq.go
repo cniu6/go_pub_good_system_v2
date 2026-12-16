@@ -29,6 +29,11 @@ type RocketMq struct {
 	consumerIns rocketmq.PushConsumer
 }
 
+// jobPool 是 rocketManager.goPool 的最小接口，便于离线测试 Add 失败路径。
+type jobPool interface {
+	Add(ctx context.Context, f grpool.Func) error
+}
+
 type RocketManager struct {
 	Producer *RocketMq
 	Consumer *RocketMq
@@ -50,21 +55,19 @@ func setRocketCloseEvent() {
 		}
 
 		if rocketManager.Producer != nil {
-			err := rocketManager.Producer.producerIns.Shutdown()
-			if err != nil {
+			if err := rocketManager.Producer.producerIns.Shutdown(); err != nil {
 				Logger().Warningf(ctx, "rocketmq producer close err:%v", err)
-				return
+			} else {
+				Logger().Debug(ctx, "rocketmq producer close...")
 			}
-			Logger().Debug(ctx, "rocketmq producer close...")
 		}
 
 		if rocketManager.Consumer != nil {
-			err := rocketManager.Consumer.consumerIns.Shutdown()
-			if err != nil {
+			if err := rocketManager.Consumer.consumerIns.Shutdown(); err != nil {
 				Logger().Warningf(ctx, "rocketmq consumer close err:%v", err)
-				return
+			} else {
+				Logger().Debug(ctx, "rocketmq consumer close...")
 			}
-			Logger().Debug(ctx, "rocketmq consumer close...")
 		}
 
 		for rocketManager.goPool != nil && rocketManager.goPool.Size() != 0 {
@@ -191,37 +194,7 @@ func (r *RocketMq) ListenReceiveMsgDo(topic string, receiveDo func(mqMsg MqMsg) 
 	}
 
 	err = r.consumerIns.Subscribe(topic, consumer.MessageSelector{}, func(ctx context.Context, msgs ...*primitive.MessageExt) (consumer.ConsumeResult, error) {
-		var (
-			wg       sync.WaitGroup
-			mu       sync.Mutex
-			firstErr error
-		)
-		for _, item := range msgs {
-			item := item
-			wg.Add(1)
-			_ = rocketManager.goPool.Add(ctx, func(ctx context.Context) {
-				defer wg.Done()
-				if err := safeReceiveDo(receiveDo, MqMsg{
-					RunType: ReceiveMsg,
-					Topic:   item.Topic,
-					MsgId:   item.MsgId,
-					Body:    item.Body,
-				}); err != nil {
-					Logger().Warningf(ctx, "rocketmq consumer message fail topic:%v, msgId:%v, err:%+v", item.Topic, item.MsgId, err)
-					mu.Lock()
-					if firstErr == nil {
-						firstErr = err
-					}
-					mu.Unlock()
-				}
-			})
-		}
-		// 等待本批消息处理完毕，有失败则要求稍后重投，保证至少消费一次
-		wg.Wait()
-		if firstErr != nil {
-			return consumer.ConsumeRetryLater, nil
-		}
-		return consumer.ConsumeSuccess, nil
+		return handleRocketBatch(ctx, topic, msgs, rocketManager.goPool, receiveDo)
 	})
 
 	if err != nil {
@@ -274,6 +247,8 @@ func RegisterRocketMqProducer() (mqIns *RocketMq, err error) {
 
 	_, err = mqIns.producerIns.SendSync(ctx, primitive.NewMessage("hotgo-ping", []byte("1")))
 	if err != nil {
+		// 连通性测试失败时关闭已启动的生产者，避免泄漏后台协程/连接。
+		_ = mqIns.producerIns.Shutdown()
 		err = gerror.Newf("连通性测试不通过，请检查`queue.rocketmq.nameSrvAdders`或权限配置是否有误。err:%+v", err.Error())
 		return nil, err
 	}
@@ -306,6 +281,8 @@ func RegisterRocketMqConsumer() (mqIns *RocketMq, err error) {
 		consumer.WithConsumerModel(consumer.Clustering),
 		consumer.WithNsResolver(primitive.NewPassthroughResolver(config.Rocketmq.NameSrvAdders)),
 		consumer.WithGroupName(config.GroupName),
+		// 固定单条消费：避免 SDK 默认值被改动后一条失败导致整批重投。
+		consumer.WithConsumeMessageBatchMaxSize(1),
 		consumer.WithCredentials(primitive.Credentials{
 			AccessKey: config.Rocketmq.AccessKey,
 			SecretKey: config.Rocketmq.SecretKey,
@@ -328,4 +305,45 @@ func RegisterRocketMqConsumer() (mqIns *RocketMq, err error) {
 func SetRLogLevel() {
 	level := g.Cfg().MustGet(ctx, "queue.rocketmq.logLevel", "all").String()
 	rlog.SetLogLevel(level)
+}
+
+// handleRocketBatch 处理一批消息。SDK 已固定单条消费；这里仍按条独立判定结果，
+// Add 失败时记录为失败并要求重投，用带缓冲结果通道保证 wg.Wait 不会因 Add 失败卡死。
+func handleRocketBatch(ctx context.Context, topic string, msgs []*primitive.MessageExt, pool jobPool, receiveDo func(MqMsg) error) (consumer.ConsumeResult, error) {
+	type result struct {
+		msgId string
+		err   error
+	}
+	results := make(chan result, len(msgs))
+	var wg sync.WaitGroup
+	for _, item := range msgs {
+		item := item
+		wg.Add(1)
+		addErr := pool.Add(ctx, func(ctx context.Context) {
+			defer wg.Done()
+			err := safeReceiveDo(receiveDo, MqMsg{
+				RunType: ReceiveMsg,
+				Topic:   item.Topic,
+				MsgId:   item.MsgId,
+				Body:    item.Body,
+			})
+			results <- result{msgId: item.MsgId, err: err}
+		})
+		if addErr != nil {
+			wg.Done()
+			results <- result{msgId: item.MsgId, err: addErr}
+			Logger().Warningf(ctx, "rocketmq consumer pool add fail topic:%v, msgId:%v, err:%+v", item.Topic, item.MsgId, addErr)
+		}
+	}
+	wg.Wait()
+	close(results)
+
+	ret := consumer.ConsumeSuccess
+	for r := range results {
+		if r.err != nil {
+			Logger().Warningf(ctx, "rocketmq consumer message fail topic:%v, msgId:%v, err:%+v", topic, r.msgId, r.err)
+			ret = consumer.ConsumeRetryLater
+		}
+	}
+	return ret, nil
 }

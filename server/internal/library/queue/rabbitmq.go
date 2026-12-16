@@ -19,6 +19,7 @@ const (
 	rabbitConfirmTimeout     = 5 * time.Second  // 生产者等待broker确认超时时间
 	rabbitReconnectInterval  = 3 * time.Second  // 消费者断线重连间隔
 	rabbitDelayQueueExpireMs = int64(60 * 1000) // 延迟队列在最后一条消息过期后的保留时间
+	rabbitMaxRetry           = redisMaxRetry    // 消费失败最大重试次数，与磁盘/redis 队列保持一致
 )
 
 type RabbitMq struct {
@@ -135,7 +136,7 @@ func (r *RabbitMq) SendByteMsg(topic string, body []byte) (mqMsg MqMsg, err erro
 		if err := r.declareTopic(ch, topic); err != nil {
 			return err
 		}
-		return r.confirmPublish(ch, rabbitExchange(), topic, mqMsg)
+		return r.confirmPublish(ch, rabbitExchange(), rabbitQueueName(r.groupName, topic), mqMsg)
 	})
 	return
 }
@@ -167,16 +168,8 @@ func (r *RabbitMq) SendDelayMsg(topic string, body string, delaySecond int64) (m
 
 		// 同一主题同一延迟时长共用一个延迟队列，避免队头阻塞
 		// 每次发送都重新声明以刷新x-expires计时，保证最后一条消息到期前队列不会被删除
-		var (
-			delayQueue = rabbitDelayQueueName(r.groupName, topic, delaySecond)
-			ttl        = delaySecond * 1000
-		)
-		if _, err := ch.QueueDeclare(delayQueue, true, false, false, false, amqp.Table{
-			"x-message-ttl":             ttl,
-			"x-dead-letter-exchange":    rabbitExchange(),
-			"x-dead-letter-routing-key": topic,
-			"x-expires":                 ttl + rabbitDelayQueueExpireMs,
-		}); err != nil {
+		delayQueue := rabbitDelayQueueName(r.groupName, topic, delaySecond)
+		if err := declareRabbitDelayQueue(ch, delayQueue, r.groupName, topic, delaySecond); err != nil {
 			return err
 		}
 		return r.confirmPublish(ch, "", delayQueue, mqMsg)
@@ -222,19 +215,27 @@ func (r *RabbitMq) declareTopic(ch *amqp.Channel, topic string) error {
 	return nil
 }
 
-// confirmPublish 发布消息并等待broker确认
-func (r *RabbitMq) confirmPublish(ch *amqp.Channel, exchange, key string, mqMsg MqMsg) error {
+// confirmPublish 发布消息并等待broker确认。headers 仅在重试/死信时附加追踪信息。
+func (r *RabbitMq) confirmPublish(ch *amqp.Channel, exchange, key string, mqMsg MqMsg, headers ...amqp.Table) error {
 	sendCtx, cancel := context.WithTimeout(context.Background(), rabbitConfirmTimeout)
 	defer cancel()
 
+	var h amqp.Table
+	if len(headers) > 0 {
+		h = headers[0]
+	}
 	dc, err := ch.PublishWithDeferredConfirmWithContext(sendCtx, exchange, key, false, false, amqp.Publishing{
 		DeliveryMode: amqp.Persistent,
 		MessageId:    mqMsg.MsgId,
 		Timestamp:    mqMsg.Timestamp,
 		Body:         mqMsg.Body,
+		Headers:      h,
 	})
 	if err != nil {
 		return err
+	}
+	if dc == nil {
+		return gerror.New("rabbitmq publisher confirm not enabled")
 	}
 
 	ack, err := dc.WaitContext(sendCtx)
@@ -323,32 +324,114 @@ func (r *RabbitMq) subscribe(topic string) (ch *amqp.Channel, deliveries <-chan 
 	return
 }
 
-// consume 处理消息直到通道关闭，处理完成后再确认，保证至少消费一次
+// consume 处理消息直到通道关闭。失败时先通过延迟队列可靠发布重试消息，
+// 等发布确认成功后再 Ack 原投递，杜绝无限 Nack 立即重投；发布失败则 Nack 且不重投，
+// 由 broker 死信或人工处理，避免跨组/跨轮重复。
 func (r *RabbitMq) consume(ch *amqp.Channel, deliveries <-chan amqp.Delivery, topic string, receiveDo func(mqMsg MqMsg) error) {
 	defer func() {
 		_ = ch.Close()
 	}()
 
 	for d := range deliveries {
-		if err := safeReceiveDo(receiveDo, MqMsg{
+		msg := MqMsg{
 			RunType:   ReceiveMsg,
 			Topic:     topic,
 			MsgId:     d.MessageId,
 			Timestamp: d.Timestamp,
 			Body:      d.Body,
-		}); err != nil {
-			Logger().Warningf(ctx, "rabbitmq receiveDo err, topic:%v, msgId:%v, err:%+v", topic, d.MessageId, err)
-			// 处理失败时拒绝确认并重新入队，保证至少消费一次
-			if nerr := d.Nack(false, true); nerr != nil {
-				Logger().Warningf(ctx, "rabbitmq nack err, topic:%v, msgId:%v, err:%+v", topic, d.MessageId, nerr)
+		}
+		if err := r.retryFromHeaders(d.Headers, &msg); err != nil {
+			Logger().Warningf(ctx, "rabbitmq bad retry header, topic:%v, msgId:%v, err:%+v", topic, d.MessageId, err)
+		}
+		handleErr := safeReceiveDo(receiveDo, msg)
+		if handleErr == nil {
+			if err := d.Ack(false); err != nil {
+				Logger().Warningf(ctx, "rabbitmq ack err, topic:%v, msgId:%v, err:%+v", topic, d.MessageId, err)
 			}
 			continue
 		}
 
-		if err := d.Ack(false); err != nil {
-			Logger().Warningf(ctx, "rabbitmq ack err, topic:%v, msgId:%v, err:%+v", topic, d.MessageId, err)
+		Logger().Warningf(ctx, "rabbitmq receiveDo err, topic:%v, msgId:%v, retry:%d, err:%+v", topic, msg.MsgId, msg.Retry, handleErr)
+		if msg.Retry >= rabbitMaxRetry {
+			// 超过重试上限：进入死信队列（发布确认后才 Ack 原消息）。
+			if err := r.publishDeadLetter(ctx, msg, handleErr); err == nil {
+				_ = d.Ack(false)
+			} else if nerr := d.Nack(false, false); nerr != nil {
+				Logger().Warningf(ctx, "rabbitmq nack err, topic:%v, msgId:%v, err:%+v", topic, msg.MsgId, nerr)
+			}
+			continue
+		}
+
+		msg.Retry++
+		delay := backoff(defaultDiskRetryBase, msg.Retry)
+		if err := r.publishRetry(ctx, msg, delay); err == nil {
+			// 重试消息已经可靠发布并确认，原投递可以安全确认。
+			_ = d.Ack(false)
+		} else if nerr := d.Nack(false, false); nerr != nil {
+			Logger().Warningf(ctx, "rabbitmq nack err, topic:%v, msgId:%v, err:%+v", topic, msg.MsgId, nerr)
 		}
 	}
+}
+
+// retryFromHeaders 从 AMQP headers 恢复重试次数和原 MsgId，重试链路保留原始 ID。
+func (r *RabbitMq) retryFromHeaders(headers amqp.Table, msg *MqMsg) error {
+	if headers == nil {
+		return nil
+	}
+	if v, ok := headers["x-msg-id"]; ok {
+		if id, ok := v.(string); ok && id != "" {
+			msg.MsgId = id
+		}
+	}
+	if v, ok := headers["x-retry"]; ok {
+		switch n := v.(type) {
+		case int32:
+			msg.Retry = int(n)
+		case int64:
+			msg.Retry = int(n)
+		case int:
+			msg.Retry = n
+		}
+	}
+	return nil
+}
+
+// rabbitPublishHeaders 构造带上重试追踪信息的 headers。
+func rabbitPublishHeaders(msg MqMsg) amqp.Table {
+	return amqp.Table{
+		"x-msg-id": msg.MsgId,
+		"x-retry":  int32(msg.Retry),
+	}
+}
+
+// publishRetry 先声明带 TTL 的延迟队列并确认发布，成功返回后原消息才可被 Ack。
+func (r *RabbitMq) publishRetry(ctx context.Context, msg MqMsg, delay time.Duration) error {
+	delaySecond := int64(delay / time.Second)
+	if delaySecond < 1 {
+		delaySecond = 1
+	}
+	return r.withChannel(func(ch *amqp.Channel) error {
+		delayQueue := rabbitRetryQueueName(r.groupName, msg.Topic, delaySecond)
+		if err := declareRabbitDelayQueue(ch, delayQueue, r.groupName, msg.Topic, delaySecond); err != nil {
+			return err
+		}
+		return r.confirmPublish(ch, "", delayQueue, msg, rabbitPublishHeaders(msg))
+	})
+}
+
+// publishDeadLetter 把超过重试上限的消息写入可查询的死信队列。
+func (r *RabbitMq) publishDeadLetter(ctx context.Context, msg MqMsg, reason error) error {
+	deadQueue := rabbitDeadQueueName(r.groupName, msg.Topic)
+	return r.withChannel(func(ch *amqp.Channel) error {
+		if _, err := ch.QueueDeclare(deadQueue, true, false, false, false, nil); err != nil {
+			return err
+		}
+		headers := rabbitPublishHeaders(msg)
+		if reason != nil {
+			headers["x-dead-reason"] = reason.Error()
+		}
+		return r.confirmPublish(ch, "", deadQueue, msg, headers)
+	})
 }
 
 // RegisterRabbitMqProducer 注册rabbitmq生产者
@@ -377,7 +460,7 @@ func declareRabbitTopic(ch *amqp.Channel, groupName, topic string) error {
 	if _, err := ch.QueueDeclare(name, true, false, false, false, nil); err != nil {
 		return err
 	}
-	return ch.QueueBind(name, topic, rabbitExchange(), false, nil)
+	return ch.QueueBind(name, name, rabbitExchange(), false, nil)
 }
 
 // rabbitExchange 交换机名称，未配置时使用groupName
@@ -396,4 +479,26 @@ func rabbitQueueName(groupName, topic string) string {
 // rabbitDelayQueueName 延迟队列名称
 func rabbitDelayQueueName(groupName, topic string, delaySecond int64) string {
 	return fmt.Sprintf("%s.%s.delay.%ds", groupName, topic, delaySecond)
+}
+
+// rabbitRetryQueueName 失败重试使用的延迟队列，和正常延迟队列分开，避免混用 TTL。
+func rabbitRetryQueueName(groupName, topic string, delaySecond int64) string {
+	return fmt.Sprintf("%s.%s.retry.%ds", groupName, topic, delaySecond)
+}
+
+// rabbitDeadQueueName 超过重试上限后的死信队列，可用 rabbitmqctl/管理台查看。
+func rabbitDeadQueueName(groupName, topic string) string {
+	return fmt.Sprintf("%s.%s.dead", groupName, topic)
+}
+
+// declareRabbitDelayQueue 声明 TTL + DLX 延迟队列，到期后按带组名的 routing key 回投。
+func declareRabbitDelayQueue(ch *amqp.Channel, name, groupName, topic string, delaySecond int64) error {
+	ttl := delaySecond * 1000
+	_, err := ch.QueueDeclare(name, true, false, false, false, amqp.Table{
+		"x-message-ttl":             ttl,
+		"x-dead-letter-exchange":    rabbitExchange(),
+		"x-dead-letter-routing-key": rabbitQueueName(groupName, topic),
+		"x-expires":                 ttl + rabbitDelayQueueExpireMs,
+	})
+	return err
 }

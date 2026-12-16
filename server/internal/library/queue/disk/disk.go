@@ -41,16 +41,41 @@ type Queue struct {
 	reader *reader
 }
 
+const (
+	defaultBatchTime    = time.Second
+	defaultBatchSize    = int64(100)
+	defaultSegmentSize  = int64(10 * 1024 * 1024)
+	defaultSegmentLimit = int64(3000)
+)
+
 func New(config *Config) (queue *Queue, err error) {
+	if config == nil || config.Path == "" {
+		return nil, errors.New("disk queue config path is empty")
+	}
 	if _, err = os.Stat(config.Path); err != nil {
 		return
+	}
+	// 配置缺省时补齐默认值，避免 time.NewTicker(0) 直接 panic。
+	if config.BatchTime <= 0 {
+		config.BatchTime = defaultBatchTime
+	}
+	if config.BatchSize <= 0 {
+		config.BatchSize = defaultBatchSize
+	}
+	if config.SegmentSize <= 0 {
+		config.SegmentSize = defaultSegmentSize
+	}
+	if config.SegmentLimit <= 0 {
+		config.SegmentLimit = defaultSegmentLimit
 	}
 	queue = &Queue{close: false, wg: &sync.WaitGroup{}, writer: &writer{config: config}, reader: &reader{config: config}}
 	queue.ticker = time.NewTicker(config.BatchTime)
 	queue.ctx, queue.cancel = context.WithCancel(context.TODO())
 	err = queue.reader.restore()
 	if err != nil {
-		return
+		queue.ticker.Stop()
+		queue.cancel()
+		return nil, err
 	}
 	go queue.sync()
 	return
@@ -58,24 +83,21 @@ func New(config *Config) (queue *Queue, err error) {
 
 // Write data
 func (q *Queue) Write(data []byte) error {
+	q.Lock()
+	defer q.Unlock()
 	if q.close {
 		return errors.New("closed")
 	}
-
-	q.Lock()
-	defer q.Unlock()
-
 	return q.writer.write(data)
 }
 
 // Read data
 func (q *Queue) Read() (int64, int64, []byte, error) {
+	q.Lock()
+	defer q.Unlock()
 	if q.close {
 		return 0, 0, nil, errors.New("closed")
 	}
-
-	q.RLock()
-	defer q.RUnlock()
 
 	index, offset, data, err := q.reader.read()
 	if err == io.EOF && (q.writer.file == nil || q.reader.file.Name() != q.writer.file.Name()) {
@@ -86,6 +108,8 @@ func (q *Queue) Read() (int64, int64, []byte, error) {
 
 // Commit index and offset
 func (q *Queue) Commit(index int64, offset int64) {
+	q.Lock()
+	defer q.Unlock()
 	if q.close {
 		return
 	}
@@ -97,13 +121,20 @@ func (q *Queue) Commit(index int64, offset int64) {
 
 // Close Queue
 func (q *Queue) Close() {
+	q.Lock()
 	if q.close {
+		q.Unlock()
 		return
 	}
-
 	q.close = true
+	q.Unlock()
+
 	q.cancel()
 	q.wg.Wait()
+
+	q.Lock()
+	defer q.Unlock()
+	q.ticker.Stop()
 	q.writer.close()
 	q.reader.close()
 }

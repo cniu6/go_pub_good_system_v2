@@ -152,7 +152,7 @@ func LoggingServeLogHandler(ctx context.Context, in *glog.HandlerInput) {
 			data.Stack = gjson.New(consts.NilJsonToString)
 		}
 
-		if conf.Queue {
+		if conf.Queue && queue.Enabled() {
 			err = queue.Push(consts.QueueServeLogTopic, data)
 		} else {
 			err = service.SysServeLog().RealWrite(ctx, data)

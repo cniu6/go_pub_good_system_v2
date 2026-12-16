@@ -32,6 +32,7 @@ const (
 )
 
 type Config struct {
+	// Switch 显式 false 时停用队列的生产与消费；未配置时保持旧行为（视为开启）。
 	Switch    bool   `json:"switch"`
 	Driver    string `json:"driver"`
 	GroupName string `json:"groupName"`
@@ -91,9 +92,12 @@ var (
 	ctx                   = gctx.GetInitCtx()
 	mqProducerInstanceMap = make(map[string]MqProducer)
 	mqConsumerInstanceMap = make(map[string]MqConsumer)
-	mutex                 sync.Mutex
-	configOnce            sync.Once
-	config                Config
+	// producerMu 与 consumerMu 分别保护各自的实例 map；互斥量不再与驱动创建共用，
+	// 避免慢连接阻塞另一类实例查询。
+	producerMu sync.RWMutex
+	consumerMu sync.RWMutex
+	configOnce sync.Once
+	config     Config
 )
 
 // cfg 按需加载队列配置，包初始化不强依赖配置文件，测试等场景可无配置引用本包
@@ -106,25 +110,49 @@ func cfg() *Config {
 	return &config
 }
 
+// Enabled 返回队列是否启用：显式 queue.switch=false 停用，未配置时保持兼容默认开启。
+// 供日志等调用方在推送前判断，避免依赖模糊的推送失败。
+func Enabled() bool {
+	return queueEnabled()
+}
+
+// queueEnabled 解析开关：显式 queue.switch=false 停用生产/消费，未配置时保持兼容默认开启。
+func queueEnabled() bool {
+	node := g.Cfg().MustGet(ctx, "queue.switch")
+	if node.IsNil() {
+		return true // 未配置时兼容旧行为
+	}
+	return node.Bool()
+}
+
 // InstanceConsumer 实例化消费者
 func InstanceConsumer() (mqClient MqConsumer, err error) {
+	if !queueEnabled() {
+		return nil, gerror.New("queue switch is off")
+	}
 	return NewConsumer(cfg().GroupName)
 }
 
 // InstanceProducer 实例化生产者
 func InstanceProducer() (mqClient MqProducer, err error) {
+	if !queueEnabled() {
+		return nil, gerror.New("queue switch is off")
+	}
 	return NewProducer(cfg().GroupName)
 }
 
 // NewProducer 初始化生产者实例
 func NewProducer(groupName string) (mqClient MqProducer, err error) {
-	if item, ok := mqProducerInstanceMap[groupName]; ok {
-		return item, nil
-	}
-
 	if groupName == "" {
 		err = gerror.New("mq groupName is empty.")
 		return
+	}
+
+	producerMu.RLock()
+	item, ok := mqProducerInstanceMap[groupName]
+	producerMu.RUnlock()
+	if ok {
+		return item, nil
 	}
 
 	switch cfg().Driver {
@@ -158,8 +186,14 @@ func NewProducer(groupName string) (mqClient MqProducer, err error) {
 		}
 
 	case "disk":
-		cfg().Disk.GroupName = groupName
-		mqClient, err = RegisterDiskMqProducer(cfg().Disk)
+		// disk 配置在实例间共享，写 GroupName 会串组；复制一份再注入组名。
+		diskConf := cloneDiskConfig(cfg().Disk)
+		if diskConf == nil {
+			err = gerror.New("queue.disk config is empty")
+			return
+		}
+		diskConf.GroupName = groupName
+		mqClient, err = RegisterDiskMqProducer(diskConf)
 	case "pgsql":
 		mqClient, err = RegisterPgsqlMqProducer(cfg().Pgsql)
 	default:
@@ -170,8 +204,11 @@ func NewProducer(groupName string) (mqClient MqProducer, err error) {
 		return
 	}
 
-	mutex.Lock()
-	defer mutex.Unlock()
+	producerMu.Lock()
+	defer producerMu.Unlock()
+	if item, ok := mqProducerInstanceMap[groupName]; ok {
+		return item, nil
+	}
 	mqProducerInstanceMap[groupName] = mqClient
 	return
 }
@@ -202,7 +239,10 @@ func NewConsumer(groupName string) (mqClient MqConsumer, err error) {
 			randTag = "001"
 		}
 
-		if item, ok := mqConsumerInstanceMap[groupName+"-"+randTag]; ok {
+		consumerMu.RLock()
+		item, ok := mqConsumerInstanceMap[groupName+"-"+randTag]
+		consumerMu.RUnlock()
+		if ok {
 			return item, nil
 		}
 
@@ -230,8 +270,13 @@ func NewConsumer(groupName string) (mqClient MqConsumer, err error) {
 			}, groupName)
 		}
 	case "disk":
-		cfg().Disk.GroupName = groupName
-		mqClient, err = RegisterDiskMqConsumer(cfg().Disk)
+		diskConf := cloneDiskConfig(cfg().Disk)
+		if diskConf == nil {
+			err = gerror.New("queue.disk config is empty")
+			return
+		}
+		diskConf.GroupName = groupName
+		mqClient, err = RegisterDiskMqConsumer(diskConf)
 	case "pgsql":
 		mqClient, err = RegisterPgsqlMqConsumer(cfg().Pgsql)
 	default:
@@ -242,10 +287,22 @@ func NewConsumer(groupName string) (mqClient MqConsumer, err error) {
 		return
 	}
 
-	mutex.Lock()
-	defer mutex.Unlock()
+	consumerMu.Lock()
+	defer consumerMu.Unlock()
+	if item, ok := mqConsumerInstanceMap[groupName]; ok {
+		return item, nil
+	}
 	mqConsumerInstanceMap[groupName] = mqClient
 	return
+}
+
+// cloneDiskConfig 复制磁盘队列配置，避免多组之间共享指针导致 GroupName 互相覆盖。
+func cloneDiskConfig(in *disk.Config) *disk.Config {
+	if in == nil {
+		return nil
+	}
+	out := *in
+	return &out
 }
 
 // BodyString 返回消息体

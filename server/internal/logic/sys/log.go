@@ -142,7 +142,7 @@ func (s *sSysLog) AutoLog(ctx context.Context) error {
 			return
 		}
 
-		if config.Queue {
+		if config.Queue && queue.Enabled() {
 			err = queue.Push(consts.QueueLogTopic, data)
 			return
 		}
