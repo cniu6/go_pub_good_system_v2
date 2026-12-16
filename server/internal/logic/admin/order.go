@@ -8,6 +8,8 @@ package admin
 import (
 	"context"
 	"fmt"
+	"math"
+
 	"hotgo/internal/consts"
 	"hotgo/internal/dao"
 	"hotgo/internal/library/contexts"
@@ -15,6 +17,7 @@ import (
 	"hotgo/internal/library/hgorm/handler"
 	"hotgo/internal/library/hgorm/hook"
 	"hotgo/internal/library/payment"
+	"hotgo/internal/library/payment/notify"
 	"hotgo/internal/model/entity"
 	"hotgo/internal/model/input/adminin"
 	"hotgo/internal/model/input/form"
@@ -65,6 +68,84 @@ func (s *sAdminOrder) updateRefund(ctx context.Context, id int64, from int, data
 	return nil
 }
 
+// refundVerification 汇总自动退款所需的全部本地证据。
+// 资金保守原则：只有唯一支付记录、归属一致、原入账流水与渠道可退额一致且无历史退款时，
+// 才允许自动冲回余额；其余情况保持待核对，不改钱、不调用渠道。
+type refundVerification struct {
+	Pay        *entity.PayLog
+	Credited   float64 // 已核实的历史入账金额（来自资金流水）
+	Refundable float64 // 渠道可退金额（支付日志实付）
+	AlreadyOut float64 // 已成功退款金额
+	MemberId   int64
+}
+
+// verifyRefundable 基于真实支付记录和资金流水核对退款前置条件。
+func (s *sAdminOrder) verifyRefundable(ctx context.Context, order *entity.AdminOrder) (*refundVerification, error) {
+	cols := dao.PayLog.Columns()
+	var pays []*entity.PayLog
+	if err := service.Pay().Model(ctx).Where(cols.OrderSn, order.OrderSn).
+		Where(cols.PayStatus, consts.PayStatusOk).OrderAsc(cols.Id).Scan(&pays); err != nil {
+		return nil, err
+	}
+	if len(pays) != 1 {
+		return nil, gerror.New("订单存在多条或没有已支付记录，退款需人工核对")
+	}
+	pay := pays[0]
+	if pay.MemberId != order.MemberId || pay.AppId != consts.AppAdmin ||
+		pay.OrderGroup != consts.OrderGroupAdminOrder || pay.TransactionId == "" {
+		return nil, gerror.New("支付记录归属或交易号不一致，退款需人工核对")
+	}
+
+	// 原入账金额必须来自已落库的资金流水，不能从订单标价或渠道实付推算。
+	var credits []*entity.AdminCreditsLog
+	if err := dao.AdminCreditsLog.Ctx(ctx).
+		Where(dao.AdminCreditsLog.Columns().MapId, order.Id).
+		Where(dao.AdminCreditsLog.Columns().CreditGroup, consts.CreditGroupBalanceRecharge).
+		Where(dao.AdminCreditsLog.Columns().CreditType, consts.CreditTypeBalance).
+		Scan(&credits); err != nil {
+		return nil, err
+	}
+	if len(credits) != 1 {
+		return nil, gerror.New("充值入账流水不唯一或缺失，退款需人工核对")
+	}
+	credited := credits[0].Num
+	if credited <= 0 || math.IsNaN(credited) || math.IsInf(credited, 0) || credits[0].MemberId != order.MemberId {
+		return nil, gerror.New("充值入账流水金额或归属不合法，退款需人工核对")
+	}
+
+	var refundRows []*entity.PayRefund
+	if err := dao.PayRefund.Ctx(ctx).Where(dao.PayRefund.Columns().OrderSn, order.OrderSn).
+		Where(dao.PayRefund.Columns().Status, consts.RefundStatusAgree).Scan(&refundRows); err != nil {
+		return nil, err
+	}
+	var already float64
+	for _, row := range refundRows {
+		if row != nil && row.RefundMoney > 0 {
+			already += row.RefundMoney
+		}
+	}
+
+	return &refundVerification{
+		Pay: pay, Credited: credited, Refundable: pay.ActualAmount,
+		AlreadyOut: already, MemberId: order.MemberId,
+	}, nil
+}
+
+// refundDecision 根据核对结果决定自动退款金额；不相等时不自动改钱。
+func refundDecision(v *refundVerification) (float64, error) {
+	if v == nil || v.AlreadyOut > 0 {
+		return 0, gerror.New("订单已有成功退款，后续退款需人工核对，禁止自动多发")
+	}
+	if math.IsNaN(v.Refundable) || math.IsInf(v.Refundable, 0) || v.Refundable <= 0 {
+		return 0, gerror.New("渠道实付金额不合法，退款需人工核对")
+	}
+	// 历史折扣单：原入账100、渠道只退80时，差额没有已核实资金依据，禁止自动冲回或补差。
+	if math.Abs(v.Credited-v.Refundable) > 0.005 {
+		return 0, gerror.Newf("原入账[%v]与渠道可退[%v]不一致，退款需人工核对，禁止自动改钱", v.Credited, v.Refundable)
+	}
+	return v.Refundable, nil
+}
+
 // AcceptRefund 受理申请退款
 func (s *sAdminOrder) AcceptRefund(ctx context.Context, in *adminin.OrderAcceptRefundInp) (err error) {
 	if err = validate.PreFilter(ctx, in); err != nil {
@@ -95,8 +176,35 @@ func (s *sAdminOrder) AcceptRefund(ctx context.Context, in *adminin.OrderAcceptR
 		})
 	}
 
-	// 同意退款：先在本地事务内原子扣减余额并置为退款中，
-	// 事务提交后再调用三方退款（外部请求不能放在本地事务中）。
+	// 已存在成功退款记录时，只在本订单确有对应充值流水且归属一致时修正状态；
+	// 不扣余额、不调用渠道、不把无关流水的退款当成当前订单已退。
+	agreed, countErr := dao.PayRefund.Ctx(ctx).
+		Where(dao.PayRefund.Columns().OrderSn, view.OrderSn).
+		Where(dao.PayRefund.Columns().Status, consts.RefundStatusAgree).Count()
+	if countErr != nil {
+		return countErr
+	}
+	if agreed > 0 {
+		verification, vErr := s.verifyRefundable(ctx, &view.AdminOrder)
+		if vErr != nil || verification == nil {
+			return gerror.New("订单已有退款记录，但资金证据不足，需人工核对，不能自动改状态")
+		}
+		return s.updateRefund(ctx, in.Id, consts.OrderStatusReturnRequest, g.Map{
+			dao.AdminOrder.Columns().Status: consts.OrderStatusReturned,
+		})
+	}
+
+	// 同意退款：先核对唯一支付记录、原入账流水和渠道可退额，三者一致才允许自动退款。
+	// 折扣/多笔/归属不符/部分已退一律保持待核对，不改钱。
+	verification, err := s.verifyRefundable(ctx, &view.AdminOrder)
+	if err != nil {
+		return err
+	}
+	refundAmount, err := refundDecision(verification)
+	if err != nil {
+		return err
+	}
+
 	err = g.DB().Transaction(ctx, func(ctx context.Context, tx gdb.TX) (err error) {
 		if err = s.updateRefund(ctx, in.Id, consts.OrderStatusReturnRequest, g.Map{
 			dao.AdminOrder.Columns().Status:             consts.OrderStatusReturning,
@@ -111,7 +219,7 @@ func (s *sAdminOrder) AcceptRefund(ctx context.Context, in *adminin.OrderAcceptR
 			AppId:       contexts.GetModule(ctx),
 			AddonsName:  contexts.GetAddonName(ctx),
 			CreditGroup: consts.CreditGroupBalanceRefund,
-			Num:         -view.Money,
+			Num:         -refundAmount,
 			MapId:       view.Id,
 			Remark:      fmt.Sprintf("余额退款:%v", in.Remark),
 		})
@@ -133,7 +241,19 @@ func (s *sAdminOrder) AcceptRefund(ctx context.Context, in *adminin.OrderAcceptR
 			return
 		}
 		if refundCount > 0 {
-			// 外部退款已成功：保留余额扣减，仅修正订单状态
+			// 外部退款已成功：只在退款记录确属本单（按订单号+会员过滤）时保留扣减并修正状态。
+			// 不得因为别处的成功退款而把当前订单标为已退。
+			var match *entity.PayRefund
+			checkErr := dao.PayRefund.Ctx(ctx).
+				Where(dao.PayRefund.Columns().OrderSn, view.OrderSn).
+				Where(dao.PayRefund.Columns().MemberId, view.MemberId).
+				Where(dao.PayRefund.Columns().Status, consts.RefundStatusAgree).
+				Where(dao.PayRefund.Columns().RefundMoney, refundAmount).
+				Scan(&match)
+			if checkErr != nil || match == nil {
+				g.Log().Warningf(ctx, "订单[%v]退款记录与本单资金证据不一致，保留待核对 err:%+v", view.OrderSn, checkErr)
+				return
+			}
 			e := s.updateRefund(ctx, in.Id, consts.OrderStatusReturning, g.Map{
 				dao.AdminOrder.Columns().Status: consts.OrderStatusReturned,
 			})
@@ -157,7 +277,7 @@ func (s *sAdminOrder) AcceptRefund(ctx context.Context, in *adminin.OrderAcceptR
 				AppId:       contexts.GetModule(ctx),
 				AddonsName:  contexts.GetAddonName(ctx),
 				CreditGroup: consts.CreditGroupBalanceRefund,
-				Num:         view.Money,
+				Num:         refundAmount,
 				MapId:       view.Id,
 				Remark:      fmt.Sprintf("三方退款失败，余额回退:%v", in.Remark),
 			})
@@ -170,7 +290,7 @@ func (s *sAdminOrder) AcceptRefund(ctx context.Context, in *adminin.OrderAcceptR
 
 	refundResult, err := service.PayRefund().Refund(ctx, &payin.PayRefundInp{
 		OrderSn:     view.OrderSn,
-		RefundMoney: view.Money,
+		RefundMoney: refundAmount,
 		Reason:      view.RefundReason,
 		Remark:      in.Remark,
 	})
@@ -217,83 +337,162 @@ func (s *sAdminOrder) ApplyRefund(ctx context.Context, in *adminin.OrderApplyRef
 
 // PayNotify 支付成功通知
 func (s *sAdminOrder) PayNotify(ctx context.Context, in *payin.NotifyCallFuncInp) (err error) {
-	var models *entity.AdminOrder
-	if err = s.Model(ctx).Where(dao.AdminOrder.Columns().OrderSn, in.Pay.OrderSn).Scan(&models); err != nil {
+	if in == nil || in.Pay == nil {
+		return gerror.New("支付回调参数不能为空")
+	}
+	return s.creditRecharge(ctx, in.Pay)
+}
+
+// creditRecharge 将已验签且实付覆盖订单金额的支付记录原子入账。
+// 该函数只允许由支付通知或管理端补跑调用，绝不向渠道发起请求。
+func (s *sAdminOrder) creditRecharge(ctx context.Context, pay *entity.PayLog) (err error) {
+	cols := dao.AdminOrder.Columns()
+	var order *entity.AdminOrder
+	if err = s.Model(ctx).Where(cols.OrderSn, pay.OrderSn).Scan(&order); err != nil {
 		return
 	}
-
-	if models == nil {
-		err = gerror.New("订单不存在")
-		return
+	if order == nil {
+		return gerror.New("订单不存在")
 	}
 
-	if models.Status != consts.OrderStatusNotPay {
-		// 已处理过的订单视为重复通知，直接返回成功保证幂等
-		g.Log().Warningf(ctx, "订单[%v]已被处理，本次支付通知视为重复处理", in.Pay.OrderSn)
+	if order.Status == consts.OrderStatusDone {
+		// 已入账视为重复通知，返回成功保证幂等。
 		return nil
 	}
+	if order.Status != consts.OrderStatusNotPay {
+		// 已退款、关闭等非待入账状态保持可见待核对，禁止凭通知改资金状态。
+		return gerror.Newf("订单状态为%v，不是待付款，不能入账，请人工核对", order.Status)
+	}
+	if order.MemberId != pay.MemberId || pay.AppId != consts.AppAdmin || pay.OrderGroup != consts.OrderGroupAdminOrder {
+		return gerror.New("支付记录与充值订单归属不一致，拒绝入账")
+	}
 
-	// 三方通知金额必须覆盖订单金额，否则拒绝入账（容差 0.005 元）。
-	// ActualAmount 来自已验签的回调报文，避免订单金额与支付记录金额不一致时多入账。
-	const amountTolerance = 0.005
-	if in.Pay.ActualAmount <= 0 || in.Pay.ActualAmount < models.Money-amountTolerance {
-		err = gerror.Newf("支付金额[%v]小于订单金额[%v]，拒绝入账", in.Pay.ActualAmount, models.Money)
+	// 以数据库当前支付记录为准，拒绝基于陈旧回调报文在退款后再入账。
+	// 用业务单号+商户单号定位，兼容尚无主键的测试回调构造。
+	payCols := dao.PayLog.Columns()
+	var stored *entity.PayLog
+	if err = dao.PayLog.Ctx(ctx).Where(payCols.OrderSn, pay.OrderSn).
+		Where(payCols.OutTradeNo, pay.OutTradeNo).Scan(&stored); err != nil {
 		return
+	}
+	if stored == nil || stored.IsRefund != consts.RefundStatusNo {
+		return gerror.New("支付记录退款状态已变化，拒绝入账")
+	}
+	if pay.TransactionId != "" && stored.TransactionId != pay.TransactionId {
+		return gerror.New("支付记录交易号不一致，拒绝入账")
+	}
+	var credited int
+	credited, err = dao.AdminCreditsLog.Ctx(ctx).
+		Where(dao.AdminCreditsLog.Columns().MapId, order.Id).
+		Where(dao.AdminCreditsLog.Columns().CreditGroup, consts.CreditGroupBalanceRecharge).Count()
+	if err != nil {
+		return
+	}
+	if credited > 0 {
+		return gerror.New("订单已有充值入账流水，拒绝重复入账")
+	}
+
+	// 实付金额必须覆盖订单金额。退款后的重复回调不再改变资金。
+	if !notify.ActualCovers(pay.ActualAmount, order.Money) {
+		return gerror.Newf("支付金额[%v]未覆盖订单金额[%v]，拒绝入账", pay.ActualAmount, order.Money)
 	}
 
 	var success bool
-	err = g.DB().Transaction(ctx, func(ctx context.Context, tx gdb.TX) (err error) {
-		// 更新订单状态，条件更新保证并发下只有一个通知能执行入账
-		result, err := s.Model(ctx).
-			Where(dao.AdminOrder.Columns().Id, models.Id).
-			Where(dao.AdminOrder.Columns().Status, consts.OrderStatusNotPay).
-			Data(g.Map{
-				dao.AdminOrder.Columns().Status: consts.OrderStatusDone,
-			}).Update()
+	err = dao.AdminOrder.Transaction(ctx, func(ctx context.Context, _ gdb.TX) error {
+		// 条件更新保证并发下只有一个通知能执行入账。
+		result, err := s.Model(ctx).Where(cols.Id, order.Id).Where(cols.Status, consts.OrderStatusNotPay).
+			Data(g.Map{cols.Status: consts.OrderStatusDone}).Update()
 		if err != nil {
 			return err
 		}
-
 		ret, err := result.RowsAffected()
 		if err != nil {
 			return err
 		}
 		if ret == 0 {
-			g.Log().Warningf(ctx, "订单[%v]已被并发处理，本次支付通知忽略", in.Pay.OrderSn)
+			g.Log().Warningf(ctx, "订单[%v]已被并发处理，本次支付通知忽略", order.OrderSn)
 			return nil
 		}
 
-		// 更新余额
 		_, err = service.AdminCreditsLog().SaveBalance(ctx, &adminin.CreditsLogSaveBalanceInp{
-			MemberId:    models.MemberId,
-			AppId:       in.Pay.AppId,
-			AddonsName:  in.Pay.AddonsName,
+			MemberId:    order.MemberId,
+			AppId:       pay.AppId,
+			AddonsName:  pay.AddonsName,
 			CreditGroup: consts.CreditGroupBalanceRecharge,
-			Num:         models.Money,
-			MapId:       models.Id,
-			Remark:      in.Pay.Subject,
+			Num:         order.Money,
+			MapId:       order.Id,
+			Remark:      pay.Subject,
 		})
 		if err != nil {
 			return err
 		}
 		success = true
-		return
+		return nil
 	})
-
 	if err != nil || !success {
 		return
 	}
 
-	// 推送通知
+	// 只推送订单号等定位信息，避免把渠道原文推送到客户端。
 	response := &websocket.WResponse{
 		Event: "admin/order/notify",
-		Data:  in.Pay,
+		Data:  g.Map{"orderSn": order.OrderSn, "status": consts.OrderStatusDone},
+	}
+	simple.SafeGo(ctx, func(ctx context.Context) {
+		websocket.SendToUser(consts.AppAdmin, order.MemberId, response)
+	})
+	return nil
+}
+
+// ReconcileNotify 管理端对“渠道已支付但业务回调失败”的订单补跑本地入账。
+// 仅读取已验签落库的支付记录，不调用渠道、不修改支付状态、不猜测未确认的资金结果。
+func (s *sAdminOrder) ReconcileNotify(ctx context.Context, in *adminin.OrderReconcileNotifyInp) error {
+	if err := validate.PreFilter(ctx, in); err != nil {
+		return err
+	}
+	view, err := s.View(ctx, &adminin.OrderViewInp{Id: in.Id})
+	if err != nil {
+		return err
+	}
+	if view == nil {
+		return gerror.New("订单不存在或无权操作")
+	}
+	if view.Status == consts.OrderStatusDone {
+		return nil
+	}
+	if view.Status != consts.OrderStatusNotPay {
+		return gerror.New("订单不是待入账状态，不能补跑支付通知，请人工核对")
 	}
 
-	simple.SafeGo(ctx, func(ctx context.Context) {
-		websocket.SendToUser(consts.AppAdmin, in.Pay.MemberId, response)
-	})
-	return
+	cols := dao.PayLog.Columns()
+	var pays []*entity.PayLog
+	if err := service.Pay().Model(ctx).Where(cols.OrderSn, view.OrderSn).
+		Where(cols.PayStatus, consts.PayStatusOk).OrderAsc(cols.Id).Scan(&pays); err != nil {
+		return err
+	}
+	if len(pays) != 1 {
+		return gerror.New("订单已支付记录不唯一或不存在，不能补跑，请人工核对渠道交易")
+	}
+	pay := pays[0]
+	if pay.TransactionId == "" || pay.MemberId != view.MemberId ||
+		pay.AppId != consts.AppAdmin || pay.OrderGroup != consts.OrderGroupAdminOrder ||
+		pay.IsRefund != consts.RefundStatusNo {
+		return gerror.New("支付记录归属、交易号或退款状态不一致，不能补跑，请人工核对")
+	}
+	count, err := dao.AdminCreditsLog.Ctx(ctx).
+		Where(dao.AdminCreditsLog.Columns().MapId, view.Id).
+		Where(dao.AdminCreditsLog.Columns().CreditGroup, consts.CreditGroupBalanceRecharge).Count()
+	if err != nil {
+		return err
+	}
+	if count > 0 {
+		return gerror.New("订单已有充值入账流水，不能补跑，请人工核对")
+	}
+
+	if err := s.creditRecharge(ctx, pay); err != nil {
+		return gerror.Wrap(err, "支付通知补跑未达到入账条件，订单已保留待核对")
+	}
+	return nil
 }
 
 // Create 创建充值订单

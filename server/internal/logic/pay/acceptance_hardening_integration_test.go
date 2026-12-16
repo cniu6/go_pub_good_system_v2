@@ -52,6 +52,7 @@ func (f *payFixture) payLogCount(t *testing.T, orderSn string) int {
 // 通用编辑与状态接口、退款受理均不得改变财务状态。
 func TestPayAcceptanceSettledOrderCannotBeReopened(t *testing.T) {
 	f := newPayFixture(t)
+	f.seedCreditLedger(t, 100)
 	original := f.orderView(t)
 
 	err := service.AdminOrder().Edit(f.ctx, &adminin.OrderEditInp{AdminOrder: entity.AdminOrder{
@@ -268,6 +269,7 @@ func TestPayAcceptanceRecordPaymentFreezesDraft(t *testing.T) {
 // 支付日志实付为零时不能凭订单金额生成正额退款。
 func TestPayAcceptanceRefundRequiresRealRecordedPayment(t *testing.T) {
 	f := newPayFixture(t)
+	f.seedCreditLedger(t, 100)
 	f.setBalance(t, 100)
 	f.setOrderStatus(t, consts.OrderStatusReturnRequest)
 	nilResult := &payProviderOutcome{}
@@ -291,6 +293,7 @@ func TestPayAcceptanceRefundRequiresRealRecordedPayment(t *testing.T) {
 	}
 
 	zero := newPayFixture(t)
+	zero.seedCreditLedger(t, 100)
 	if _, err := zero.db.Exec(zero.ctx, "UPDATE hg_pay_log SET actual_amount = 0 WHERE id = ?", zero.payID); err != nil {
 		t.Fatal(err)
 	}

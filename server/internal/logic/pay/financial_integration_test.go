@@ -210,11 +210,11 @@ func newPayFixture(t *testing.T) *payFixture {
 	}
 	f.outSn = "PAYACC-OUT-" + tag
 	_, err = db.Exec(ctx, `INSERT INTO hg_pay_log
-		(member_id, app_id, addons_name, order_sn, order_group, subject, out_trade_no, pay_type,
+		(member_id, app_id, addons_name, order_sn, order_group, subject, out_trade_no, transaction_id, pay_type,
 		 pay_amount, actual_amount, pay_status, is_refund, status, created_at, updated_at)
-		VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,NOW(),NOW())`,
+		VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,NOW(),NOW())`,
 		memberID, consts.AppAdmin, "", orderSn, consts.OrderGroupAdminOrder, "支付回归", f.outSn,
-		consts.PayTypeAliPay, 100, 100, consts.PayStatusOk, consts.RefundStatusNo, 1)
+		"PAYACC-TX-"+tag, consts.PayTypeAliPay, 100, 100, consts.PayStatusOk, consts.RefundStatusNo, 1)
 	if err != nil {
 		t.Fatalf("insert fixture pay log: %v", err)
 	}
@@ -244,6 +244,28 @@ func (f *payFixture) balance(t *testing.T) float64 {
 		t.Fatal(err)
 	}
 	return holder.Balance
+}
+
+// seedCreditLedger 写入与支付日志一致的原入账流水，供退款核对使用。
+func (f *payFixture) seedCreditLedger(t *testing.T, amount float64) {
+	t.Helper()
+	_, err := f.db.Exec(f.ctx, `INSERT INTO hg_admin_credits_log
+		(member_id, app_id, addons_name, credit_type, credit_group, before_num, num, after_num, remark, map_id, created_at, updated_at)
+		VALUES(?,?,?,?,?,?,?,?,?,?,NOW(),NOW())`,
+		f.memberID, consts.AppAdmin, "", consts.CreditTypeBalance, consts.CreditGroupBalanceRecharge,
+		0, amount, amount, "支付回归入账", f.orderID)
+	if err != nil {
+		t.Fatalf("seed credited ledger: %v", err)
+	}
+}
+
+func (f *payFixture) payLog(t *testing.T) *entity.PayLog {
+	t.Helper()
+	var pay *entity.PayLog
+	if err := dao.PayLog.Ctx(f.ctx).WherePri(f.payID).Scan(&pay); err != nil || pay == nil {
+		t.Fatalf("read fixture pay log: %+v err=%v", pay, err)
+	}
+	return pay
 }
 
 func (f *payFixture) payRefundStatus(t *testing.T) int {
@@ -378,6 +400,7 @@ func TestPayIntegrationRefundSuccess(t *testing.T) {
 // TestPayIntegrationConfirmedRejectionCompensates 已确认未退款时允许补偿并重试。
 func TestPayIntegrationConfirmedRejectionCompensates(t *testing.T) {
 	f := newPayFixture(t)
+	f.seedCreditLedger(t, 100)
 	f.setBalance(t, 100)
 	f.setOrderStatus(t, consts.OrderStatusReturnRequest)
 
@@ -412,6 +435,7 @@ func TestPayIntegrationConfirmedRejectionCompensates(t *testing.T) {
 // TestPayIntegrationUnknownTimeoutHoldsReservation 结果未知时保留占位、余额与订单状态，不能自动补偿。
 func TestPayIntegrationUnknownTimeoutHoldsReservation(t *testing.T) {
 	f := newPayFixture(t)
+	f.seedCreditLedger(t, 100)
 	f.setBalance(t, 100)
 	f.setOrderStatus(t, consts.OrderStatusReturnRequest)
 	outcome := &payProviderOutcome{err: gerror.New("provider timeout")}
@@ -443,6 +467,7 @@ func TestPayIntegrationUnknownTimeoutHoldsReservation(t *testing.T) {
 // TestPayIntegrationAcceptedRefundWithLocalWriteFailureHoldsFunds 外部已受理但本地退款记录写入失败时不得放松占位。
 func TestPayIntegrationAcceptedRefundWithLocalWriteFailureHoldsFunds(t *testing.T) {
 	f := newPayFixture(t)
+	f.seedCreditLedger(t, 100)
 	f.setBalance(t, 100)
 	f.setOrderStatus(t, consts.OrderStatusReturnRequest)
 	f.addLocalFailureConstraint(t, "pay_refund", "hg_pay_refund", "member_id")
@@ -472,6 +497,7 @@ func TestPayIntegrationAcceptedRefundWithLocalWriteFailureHoldsFunds(t *testing.
 // TestPayIntegrationInsufficientBalanceNeverCallsProvider 余额不足时事务回滚，且不会触碰受控 provider。
 func TestPayIntegrationInsufficientBalanceNeverCallsProvider(t *testing.T) {
 	f := newPayFixture(t)
+	f.seedCreditLedger(t, 100)
 	f.setBalance(t, 1)
 	f.setOrderStatus(t, consts.OrderStatusReturnRequest)
 	outcome := &payProviderOutcome{model: &payin.RefundModel{}}
@@ -496,6 +522,7 @@ func TestPayIntegrationInsufficientBalanceNeverCallsProvider(t *testing.T) {
 // TestPayIntegrationAcceptRefundUnknownHoldsBalanceAndOrder 通过 IPayRefund 包装器验证未知失败不触发补偿。
 func TestPayIntegrationAcceptRefundUnknownHoldsBalanceAndOrder(t *testing.T) {
 	f := newPayFixture(t)
+	f.seedCreditLedger(t, 100)
 	f.setBalance(t, 100)
 	f.setOrderStatus(t, consts.OrderStatusReturnRequest)
 	outcome := &payProviderOutcome{err: gerror.New("provider timeout")}
@@ -560,10 +587,8 @@ func TestPayIntegrationCallbackIdempotenceConcurrent(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	pay := &entity.PayLog{
-		OrderSn: f.orderSn, OutTradeNo: f.outSn, AppId: consts.AppAdmin, OrderGroup: consts.OrderGroupAdminOrder,
-		MemberId: f.memberID, ActualAmount: 100, Subject: "支付回归",
-	}
+	pay := f.payLog(t)
+	pay.ActualAmount = 100
 	const n = 8
 	errs := make(chan error, n)
 	var wg sync.WaitGroup
@@ -626,10 +651,8 @@ func TestPayIntegrationCallbackSequentialDuplicate(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	pay := &entity.PayLog{
-		OrderSn: f.orderSn, OutTradeNo: f.outSn, AppId: consts.AppAdmin, OrderGroup: consts.OrderGroupAdminOrder,
-		MemberId: f.memberID, ActualAmount: 100, Subject: "支付回归",
-	}
+	pay := f.payLog(t)
+	pay.ActualAmount = 100
 	for i := 0; i < 2; i++ {
 		if err := service.AdminOrder().PayNotify(f.ctx, &payin.NotifyCallFuncInp{Pay: pay}); err != nil {
 			t.Fatalf("callback %d: %v", i+1, err)

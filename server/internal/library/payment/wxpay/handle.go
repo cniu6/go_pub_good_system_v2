@@ -158,6 +158,8 @@ func (h *wxPay) Notify(ctx context.Context, in payin.NotifyInp) (res *payin.Noti
 	// amount.total 是订单总金额，amount.payer_total 是买家实际支付金额；
 	// 使用优惠券时二者不同，金额校验分别使用这两个字段。
 	res.ActualAmount = float64(notify.Amount.PayerTotal) / 100 // 转为元，和系统内保持一至
+	res.RefundableAmount = res.ActualAmount                    // 微信退款上限亦以买家实付为准
+	res.HasRefundableAmount = true
 	return
 }
 

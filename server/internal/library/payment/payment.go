@@ -7,7 +7,9 @@ package payment
 
 import (
 	"context"
+	"errors"
 	"fmt"
+
 	"hotgo/internal/consts"
 	"hotgo/internal/dao"
 	"hotgo/internal/library/payment/alipay"
@@ -20,6 +22,62 @@ import (
 	"github.com/gogf/gf/v2/os/gtime"
 	"github.com/gogf/gf/v2/util/grand"
 )
+
+// LocalCreateFailure 表示在向渠道发出任何请求之前就能确认的本地错误。
+// 只有此类错误才允许业务草稿回到可编辑状态；渠道结果未知时绝不返回该标记。
+type LocalCreateFailure struct{ Err error }
+
+func (e *LocalCreateFailure) Error() string {
+	if e == nil || e.Err == nil {
+		return "本地下单失败"
+	}
+	return e.Err.Error()
+}
+
+func (e *LocalCreateFailure) Unwrap() error {
+	if e == nil {
+		return nil
+	}
+	return e.Err
+}
+
+// UnsupportedPayRequest 表示支付方式或交易方式不受支持，属于本地确定性失败。
+type UnsupportedPayRequest struct{ Reason string }
+
+func (e *UnsupportedPayRequest) Error() string {
+	if e == nil {
+		return "不支持的支付请求"
+	}
+	return e.Reason
+}
+
+// IsLocalCreateFailure 只依据类型判断，不根据错误文本猜测渠道结果。
+func IsLocalCreateFailure(err error) bool {
+	if err == nil {
+		return false
+	}
+	var local *LocalCreateFailure
+	if errors.As(err, &local) {
+		return true
+	}
+	var unsupported *UnsupportedPayRequest
+	return errors.As(err, &unsupported)
+}
+
+// IsSupportedTradeType 判断交易方式是否被当前渠道支持（本地可确定，不访问渠道）。
+func IsSupportedTradeType(payType, tradeType string) bool {
+	// 只列各渠道 CreateOrder 实际实现的交易方式，避免前置校验通过后仍返回本地错误。
+	switch payType {
+	case consts.PayTypeAliPay:
+		return tradeType == consts.TradeTypeAliScan || tradeType == consts.TradeTypeAliWeb || tradeType == consts.TradeTypeAliWap
+	case consts.PayTypeWxPay:
+		return tradeType == consts.TradeTypeWxScan || tradeType == consts.TradeTypeWxMP ||
+			tradeType == consts.TradeTypeWxMini || tradeType == consts.TradeTypeWxH5
+	case consts.PayTypeQQPay:
+		return tradeType == consts.TradeTypeQQWeb || tradeType == consts.TradeTypeQQWap
+	}
+	return false
+}
 
 // PayClient 支付客户端
 type PayClient interface {

@@ -134,6 +134,9 @@ type OrderListModel struct {
 	entity.AdminOrder
 	OutTradeNo    string            `json:"payLogOutTradeNo"  dc:"商户订单号"`
 	PayType       string            `json:"payLogPayType"  dc:"支付类型"`
+	PayStatus     int               `json:"payLogPayStatus" dc:"支付状态"`
+	IsRefund      int               `json:"payLogIsRefund" dc:"支付退款状态"`
+	ActualAmount  float64           `json:"payLogActualAmount" dc:"渠道实付金额"`
 	MemberBySumma *hook.MemberSumma `json:"memberBySumma"   dc:"下单用户信息"`
 }
 
@@ -165,3 +168,18 @@ func (in *OrderStatusInp) Filter(ctx context.Context) error {
 }
 
 type OrderStatusModel struct{}
+
+// OrderReconcileNotifyInp 管理端补跑已验签支付通知的业务入账。
+// 仅用于“渠道已支付、本地业务回调失败”的待核对订单，不向渠道发起任何请求。
+type OrderReconcileNotifyInp struct {
+	Id int64 `json:"id" v:"required#ID不能为空" dc:"订单ID"`
+}
+
+func (in *OrderReconcileNotifyInp) Filter(ctx context.Context) error {
+	if in.Id <= 0 {
+		return gerror.New("订单 ID 不合法")
+	}
+	return nil
+}
+
+type OrderReconcileNotifyModel struct{}

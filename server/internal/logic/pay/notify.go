@@ -59,11 +59,18 @@ func (s *sPay) applyNotification(ctx context.Context, in *payin.PayNotifyInp, cl
 		return
 	}
 
+	// 支付日志 actual_amount 同时作为入账覆盖判断和退款上限，取更保守的渠道可退资金金额：
+	// 支付宝实收、微信/QQ买家实付。字段缺失时沿用实付；显式 0 则保留 0 待核对，不猜全额。
+	settledAmount := data.ActualAmount
+	if data.HasRefundableAmount && data.RefundableAmount < settledAmount {
+		settledAmount = data.RefundableAmount
+	}
+
 	if models.PayStatus != consts.PayStatusWait {
 		// 已支付成功的记录允许补跑业务回调（回调实现需保证幂等），
 		// 避免首次回调失败后支付平台重试被"已处理"拦截导致已支付未入账
 		if models.PayStatus == consts.PayStatusOk {
-			if models.TransactionId != data.TransactionId || models.ActualAmount != data.ActualAmount {
+			if models.TransactionId != data.TransactionId || models.ActualAmount != settledAmount {
 				return nil, gerror.New("重复通知与已处理支付记录不一致，请核对渠道交易")
 			}
 			err = payment.NotifyCall(ctx, &payin.NotifyCallFuncInp{Pay: models})
@@ -84,7 +91,7 @@ func (s *sPay) applyNotification(ctx context.Context, in *payin.PayNotifyInp, cl
 	models.TransactionId = data.TransactionId
 	models.PayStatus = consts.PayStatusOk
 	models.PayAt = data.PayAt
-	models.ActualAmount = data.ActualAmount
+	models.ActualAmount = settledAmount
 	models.PayIp = in.ClientIP
 	models.TraceIds = gjson.New(traceIds)
 
@@ -110,7 +117,7 @@ func (s *sPay) applyNotification(ctx context.Context, in *payin.PayNotifyInp, cl
 		if err = s.Model(ctx).Where(cols.Id, models.Id).Scan(&stored); err != nil {
 			return nil, err
 		}
-		if stored == nil || stored.PayStatus != consts.PayStatusOk || stored.TransactionId != data.TransactionId || stored.ActualAmount != data.ActualAmount {
+		if stored == nil || stored.PayStatus != consts.PayStatusOk || stored.TransactionId != data.TransactionId || stored.ActualAmount != settledAmount {
 			return nil, gerror.New("并发通知与已处理支付记录不一致，请核对渠道交易")
 		}
 		models = stored

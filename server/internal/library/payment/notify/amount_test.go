@@ -8,6 +8,27 @@ import (
 	"hotgo/internal/model/entity"
 )
 
+func TestActualCovers(t *testing.T) {
+	cases := []struct {
+		name             string
+		actual, required float64
+		want             bool
+	}{
+		{name: "exact", actual: 100, required: 100, want: true},
+		{name: "tolerance", actual: 99.996, required: 100, want: true},
+		{name: "discounted shortfall", actual: 80, required: 100, want: false},
+		{name: "zero receipt", actual: 0, required: 0, want: false},
+		{name: "nan", actual: math.NaN(), required: 1, want: false},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			if got := ActualCovers(tc.actual, tc.required); got != tc.want {
+				t.Fatalf("ActualCovers(%v,%v) = %v, want %v", tc.actual, tc.required, got, tc.want)
+			}
+		})
+	}
+}
+
 func TestCheckAmount(t *testing.T) {
 	tests := []struct {
 		name         string

@@ -97,6 +97,15 @@ export function AcceptRefund(params) {
   });
 }
 
+// 补跑已验签支付通知的业务入账（仅处理已支付未入账，不访问支付渠道）
+export function ReconcileNotify(params) {
+  return http.request({
+    url: '/order/reconcileNotify',
+    method: 'POST',
+    params,
+  });
+}
+
 // 导出充值订单
 export function Export(params) {
   jumpExport('/order/export', params);

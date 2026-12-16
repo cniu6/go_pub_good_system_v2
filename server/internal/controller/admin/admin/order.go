@@ -89,3 +89,9 @@ func (c *cOrder) Status(ctx context.Context, req *order.StatusReq) (res *order.S
 	err = service.AdminOrder().Status(ctx, &req.OrderStatusInp)
 	return
 }
+
+// ReconcileNotify 补跑已验签支付通知的业务入账
+func (c *cOrder) ReconcileNotify(ctx context.Context, req *order.ReconcileNotifyReq) (res *order.ReconcileNotifyRes, err error) {
+	err = service.AdminOrder().ReconcileNotify(ctx, &req.OrderReconcileNotifyInp)
+	return
+}

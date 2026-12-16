@@ -79,7 +79,7 @@
   import { BasicTable, TableAction } from '@/components/Table';
   import { BasicForm, useForm } from '@/components/Form/index';
   import { usePermission } from '@/hooks/web/usePermission';
-  import { List, Export, Delete } from '@/api/order';
+  import { List, Export, Delete, ReconcileNotify } from '@/api/order';
   import { State, columns, schemas, newState } from './model';
   import { ExportOutlined, DeleteOutlined } from '@vicons/antd';
   import ApplyRefund from './applyRefund.vue';
@@ -132,6 +132,16 @@
             },
           },
           {
+            label: '补跑入账',
+            type: 'primary',
+            onClick: handleReconcileNotify.bind(null, record),
+            auth: ['/order/reconcileNotify'],
+            ifShow: () => {
+              // 仅对已有商户单号的待付款订单开放，避免对未下单草稿误操作。
+              return record.status == 1 && !!record.payLogOutTradeNo;
+            },
+          },
+          {
             label: '删除',
             onClick: handleDelete.bind(null, record),
             auth: ['/order/delete'],
@@ -170,6 +180,26 @@
   function handleExport() {
     message.loading('正在导出列表...', { duration: 1200 });
     Export(searchFormRef.value?.formModel);
+  }
+
+  function handleReconcileNotify(record: Recordable) {
+    dialog.warning({
+      title: '补跑支付入账',
+      content:
+        '仅当渠道已确认收款且本地业务入账失败时使用。系统只读取已验签的支付记录，不会重新扣款；若资金结果未确认，请先在支付平台核对。',
+      positiveText: '确认补跑',
+      negativeText: '取消',
+      onPositiveClick: () => {
+        ReconcileNotify({ id: record.id })
+          .then(() => {
+            message.success('补跑完成');
+            reloadTable();
+          })
+          .catch((err) => {
+            message.error(err?.message || '补跑未完成，订单已保留待核对，请到支付平台对账后处理');
+          });
+      },
+    });
   }
 
   function handleDelete(record: Recordable) {

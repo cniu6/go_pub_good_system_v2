@@ -31,10 +31,15 @@ import (
 )
 
 // recordPayment 在向渠道下单前冻结充值订单的金额和收款人，网络请求不占用数据库事务。
+// 使用 InsertAndGetId 回填真实主键，供“未发出渠道请求”的确定性失败按单号+状态清理。
 func (s *sPay) recordPayment(ctx context.Context, data *entity.PayLog) error {
 	insert := func(ctx context.Context) error {
-		_, err := s.Model(ctx).Data(data).OmitEmptyData().Insert()
-		return err
+		id, err := dao.PayLog.Ctx(ctx).Data(data).OmitEmptyData().InsertAndGetId()
+		if err != nil {
+			return err
+		}
+		data.Id = id
+		return nil
 	}
 	if data.OrderGroup != consts.OrderGroupAdminOrder {
 		return insert(ctx)
@@ -58,10 +63,44 @@ func (s *sPay) recordPayment(ctx context.Context, data *entity.PayLog) error {
 	})
 }
 
+// clearUnsentPayment 仅在明确未向渠道发出请求时清理本地占位；返回是否确实清理成功。
+func (s *sPay) clearUnsentPayment(ctx context.Context, pay *entity.PayLog) error {
+	if pay == nil || pay.Id <= 0 || pay.OutTradeNo == "" {
+		return nil
+	}
+	cols := dao.PayLog.Columns()
+	result, err := dao.PayLog.Ctx(ctx).WherePri(pay.Id).
+		Where(cols.OutTradeNo, pay.OutTradeNo).
+		Where(cols.OrderSn, pay.OrderSn).
+		Where(cols.PayStatus, consts.PayStatusWait).
+		Where(cols.IsRefund, consts.RefundStatusNo).
+		Where(cols.TransactionId, "").
+		Delete()
+	if err != nil {
+		return gerror.Wrap(err, "清理本地支付单失败")
+	}
+	affected, err := result.RowsAffected()
+	if err != nil {
+		return gerror.Wrap(err, "确认本地支付单清理结果失败")
+	}
+	if affected != 1 {
+		return gerror.New("支付单状态已变化，不能自动清理，请人工核对")
+	}
+	return nil
+}
+
 // Create 创建支付订单和日志
 func (s *sPay) Create(ctx context.Context, in payin.PayCreateInp) (res *payin.PayCreateModel, err error) {
 	if err = validate.PreFilter(ctx, &in); err != nil {
 		return
+	}
+	// 支付方式与交易方式的确定性校验前移到任何本地落库之前，
+	// 避免不支持的请求冻结订单或留下需要清理的支付单。
+	if !validate.InSlice(consts.PayTypeSlice, in.PayType) {
+		return nil, gerror.Newf("暂不支持的支付方式:%v", in.PayType)
+	}
+	if in.TradeType != "" && !payment.IsSupportedTradeType(in.PayType, in.TradeType) {
+		return nil, gerror.Newf("暂未支持的交易方式:%v", in.TradeType)
 	}
 	request := ghttp.RequestFromCtx(ctx)
 	if in.TradeType == "" {
@@ -129,10 +168,16 @@ func (s *sPay) Create(ctx context.Context, in payin.PayCreateInp) (res *payin.Pa
 		return
 	}
 
-	// 创建第三方平台支付订单
+	// 创建第三方平台支付订单。只有渠道实现显式返回 LocalCreateFailure 才清理占位；
+	// 网络结果未知时保留商户单号，供迟到通知和对账使用。
 	order, err := payment.New(in.PayType).CreateOrder(ctx, payin.CreateOrderInp{Pay: data})
 	if err != nil {
-		// 下单请求发出后超时并不能证明渠道未收单。保留商户单号，供迟到通知和对账使用。
+		if payment.IsLocalCreateFailure(err) {
+			if cleanErr := s.clearUnsentPayment(ctx, data); cleanErr != nil {
+				return nil, cleanErr
+			}
+			return nil, gerror.Wrap(err, "创建支付单失败，请修改后重试")
+		}
 		return nil, gerror.Wrapf(err, "支付单[%s]未确认，请查询订单或核对渠道后再操作", data.OutTradeNo)
 	}
 

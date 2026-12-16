@@ -16,6 +16,15 @@ import (
 // amountTolerance 三方金额单位与系统金额单位的换算容差（元）
 const amountTolerance = 0.005
 
+// ActualCovers 判断渠道实际资金金额是否覆盖业务要求的金额（元）。
+// 充值入账必须以本函数判定；优惠导致的实付低于订单总额时不得入账。
+func ActualCovers(actual, required float64) bool {
+	if math.IsNaN(actual) || math.IsInf(actual, 0) || math.IsNaN(required) || math.IsInf(required, 0) {
+		return false
+	}
+	return actual > 0 && actual >= required-amountTolerance
+}
+
 // CheckAmount 校验三方通知中的订单总金额和实付金额。
 // 订单总金额用于匹配支付记录中的下单金额；实付金额允许因三方优惠而小于总金额。
 func CheckAmount(totalAmount, actualAmount, payAmount float64) error {

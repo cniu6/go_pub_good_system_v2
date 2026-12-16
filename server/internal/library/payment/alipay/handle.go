@@ -123,21 +123,31 @@ func (h *aliPay) Notify(ctx context.Context, in payin.NotifyInp) (res *payin.Not
 		return
 	}
 
-	res = new(payin.NotifyModel)
-	res.TransactionId = notify.TradeNo
-	res.OutTradeNo = notify.OutTradeNo
-	res.PayAt = notify.GmtPayment
-	res.AppId = notify.AppId
-	res.TotalAmount = gconv.Float64(notify.TotalAmount)
-	// receipt_amount 为商家实收金额，并非买家现金实付；保留原有聚合
-	// 语义写入 ActualAmount，仅用于业务侧既有入账保护逻辑。
-	// TRADE_SUCCESS 回调也可能为空，此时按业务约定回退到 total_amount。
-	if notify.ReceiptAmount != "" {
-		res.ActualAmount = gconv.Float64(notify.ReceiptAmount)
+	res = mapNotifyAmounts(notify)
+	return
+}
+
+// mapNotifyAmounts 将已验签的支付宝通知金额映射为明确的资金口径。
+// buyer_pay_amount 是买家现金实付，receipt_amount 是商家实收，两者不可混用。
+func mapNotifyAmounts(notify *NotifyRequest) *payin.NotifyModel {
+	res := &payin.NotifyModel{
+		TransactionId: notify.TradeNo,
+		OutTradeNo:    notify.OutTradeNo,
+		PayAt:         notify.GmtPayment,
+		AppId:         notify.AppId,
+		TotalAmount:   gconv.Float64(notify.TotalAmount),
+	}
+	if notify.BuyerPayAmount != "" {
+		res.ActualAmount = gconv.Float64(notify.BuyerPayAmount)
 	} else {
 		res.ActualAmount = gconv.Float64(notify.TotalAmount)
 	}
-	return
+	// 退款上限只取商家实收；显式 0 与缺失分开标记，缺失时不假定全额也不覆盖实付。
+	if notify.ReceiptAmount != "" {
+		res.HasRefundableAmount = true
+		res.RefundableAmount = gconv.Float64(notify.ReceiptAmount)
+	}
+	return res
 }
 
 // NotifyBindings 校验三方通知验签后的绑定信息与支付记录是否一致

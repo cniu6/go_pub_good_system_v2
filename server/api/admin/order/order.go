@@ -91,3 +91,11 @@ type StatusReq struct {
 }
 
 type StatusRes struct{}
+
+// ReconcileNotifyReq 补跑已验签支付通知的业务入账
+type ReconcileNotifyReq struct {
+	g.Meta `path:"/order/reconcileNotify" method:"post" tags:"充值订单" summary:"补跑支付通知入账"`
+	adminin.OrderReconcileNotifyInp
+}
+
+type ReconcileNotifyRes struct{}

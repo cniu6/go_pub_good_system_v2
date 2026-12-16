@@ -20,6 +20,9 @@ export interface State {
   refundReason: string;
   rejectRefundReason: string;
   payLogPayType: string;
+  payLogPayStatus: number;
+  payLogIsRefund: number;
+  payLogActualAmount: number;
   memberBySumma?: null | MemberSumma;
 }
 
@@ -38,6 +41,9 @@ export const defaultState = {
   refundReason: '',
   rejectRefundReason: '',
   payLogPayType: '',
+  payLogPayStatus: 0,
+  payLogIsRefund: 0,
+  payLogActualAmount: 0,
 };
 
 export function newState(state: State | null): State {
@@ -138,6 +144,34 @@ export const columns = [
     width: 150,
   },
   {
+    title: '支付状态',
+    key: 'payLogPayStatus',
+    render(row) {
+      return renderOptionTag('payStatus', row.payLogPayStatus);
+    },
+    width: 120,
+  },
+  {
+    title: '渠道实付',
+    key: 'payLogActualAmount',
+    render(row) {
+      return row.payLogPayStatus ? '¥' + Number(row.payLogActualAmount || 0).toFixed(2) : '-';
+    },
+    width: 110,
+  },
+  {
+    title: '对账提示',
+    key: 'reconcileHint',
+    render(row) {
+      // 渠道已支付但业务仍待付款：需要管理员按支付平台结果核对后补跑。
+      if (row.payLogPayStatus === 2 && row.status === 1) {
+        return '已支付未入账，待核对';
+      }
+      return '-';
+    },
+    width: 180,
+  },
+  {
     title: '商户订单号',
     key: 'payLogOutTradeNo',
     width: 220,
@@ -150,5 +184,5 @@ export const columns = [
 ];
 
 export function loadOptions() {
-  dict.loadOptions(['payType', 'orderStatus', 'acceptRefundStatus']);
+  dict.loadOptions(['payType', 'payStatus', 'orderStatus', 'acceptRefundStatus']);
 }

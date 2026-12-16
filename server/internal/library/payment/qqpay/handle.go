@@ -93,12 +93,13 @@ func (h *qqPay) Notify(ctx context.Context, in payin.NotifyInp) (res *payin.Noti
 	res.AppId = notify.Appid
 	res.MchId = notify.MchId
 	res.TotalAmount = gconv.Float64(notify.TotalFee) / 100
-	// cash_fee 为现金支付金额；coupon_fee 为代金券金额，不能作为实付金额
+	// cash_fee 为现金支付金额；coupon_fee 为代金券金额，不能作为实付金额。
+	// 退款上限只取现金实付；显式 0 与缺失分开标记。
+	res.ActualAmount = gconv.Float64(notify.CashFee) / 100
 	if notify.CashFee != "" {
-		res.ActualAmount = gconv.Float64(notify.CashFee) / 100
-	} else {
-		res.ActualAmount = gconv.Float64(notify.TotalFee) / 100
-	} // 转为元，和系统内保持一至
+		res.HasRefundableAmount = true
+		res.RefundableAmount = res.ActualAmount
+	}
 	return
 }
 
