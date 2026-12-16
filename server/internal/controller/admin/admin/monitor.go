@@ -33,16 +33,8 @@ type cMonitor struct {
 
 // UserOffline 下线用户
 func (c *cMonitor) UserOffline(ctx context.Context, req *monitor.UserOfflineReq) (res *monitor.UserOfflineRes, err error) {
-	client := c.wsManager.GetClient(req.Id)
-	if client == nil {
-		err = gerror.New("客户端已离线")
-		return
-	}
-
-	simple.SafeGo(ctx, func(ctx context.Context) {
-		websocket.SendSuccess(client, "kick")
-		websocket.Close(client)
-	})
+	// 鉴权、会话撤销与踢出都在业务层完成；控制器不接触建连凭据。
+	err = service.SysLoginSession().KickConnection(ctx, req.Id)
 	return
 }
 

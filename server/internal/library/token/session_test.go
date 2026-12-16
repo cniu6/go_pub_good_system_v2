@@ -2,7 +2,10 @@ package token
 
 import (
 	"context"
+	crand "crypto/rand"
+	"encoding/hex"
 	"encoding/json"
+	"fmt"
 	"strings"
 	"sync"
 	"testing"
@@ -317,4 +320,69 @@ func TestSignedLifetimeCannotOverflow(t *testing.T) {
 	if err != nil || lifetime != 4*time.Hour {
 		t.Fatalf("lifetime=%v err=%v", lifetime, err)
 	}
+}
+
+func TestApplyGlobalEpochIsMonotonic(t *testing.T) {
+	ctx := context.Background()
+	setupControlledCache(t)
+	app := "admin"
+	newEpoch, err := newPolicyEpochForTest()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err = ApplyGlobalEpoch(ctx, app, newEpoch); err != nil {
+		t.Fatal(err)
+	}
+	if !GlobalEpochMatches(ctx, app, newEpoch) {
+		t.Fatal("new epoch was not published")
+	}
+	// 旧任务不能回退已推进的世代。
+	if err = ApplyGlobalEpoch(ctx, app, "0000000000000000-0000000000000000"); err == nil {
+		t.Fatal("stale task overwrote a newer global epoch")
+	}
+	if !GlobalEpochMatches(ctx, app, newEpoch) {
+		t.Fatal("stale task changed the active global epoch")
+	}
+	// 重复发布同一世代幂等。
+	if err = ApplyGlobalEpoch(ctx, app, newEpoch); err != nil {
+		t.Fatalf("reapplying the same epoch should be idempotent: %v", err)
+	}
+	if !GlobalEpochMatches(ctx, app, newEpoch) {
+		t.Fatal("idempotent reapply changed the epoch")
+	}
+}
+
+func TestApplyGlobalEpochSupportsSequentialChanges(t *testing.T) {
+	ctx := context.Background()
+	setupControlledCache(t)
+	app := "admin"
+	prev, err := newPolicyEpochForTest()
+	if err != nil {
+		t.Fatal(err)
+	}
+	for i := 0; i < 5; i++ {
+		next, err := newPolicyEpochForTest()
+		if err != nil {
+			t.Fatal(err)
+		}
+		time.Sleep(time.Millisecond)
+		if err = ApplyGlobalEpoch(ctx, app, next); err != nil {
+			t.Fatalf("sequential epoch %d was rejected: %v", i, err)
+		}
+		if !GlobalEpochMatches(ctx, app, next) {
+			t.Fatalf("epoch %d was not published", i)
+		}
+		if err = ApplyGlobalEpoch(ctx, app, prev); err == nil {
+			t.Fatal("old epoch revived after a newer one was published")
+		}
+		prev = next
+	}
+}
+
+func newPolicyEpochForTest() (string, error) {
+	buf := make([]byte, 8)
+	if _, err := crand.Read(buf); err != nil {
+		return "", err
+	}
+	return fmt.Sprintf("%016x-%s", uint64(time.Now().UnixNano()), hex.EncodeToString(buf)), nil
 }

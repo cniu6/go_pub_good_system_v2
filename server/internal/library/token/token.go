@@ -8,6 +8,7 @@ package token
 import (
 	"context"
 	"crypto/rand"
+	"encoding/hex"
 	"fmt"
 	"hash/fnv"
 	"math"
@@ -297,8 +298,83 @@ func currentGlobalEpoch(ctx context.Context, app string) (string, error) {
 // RevokeAll 切换全局登录世代，使该应用全部旧令牌立即失效。
 // 用于切换单端/多端模式等需要统一重登的安全配置变化。
 func RevokeAll(ctx context.Context, app string) error {
-	epoch := rand.Text()
-	return cache.Instance().Set(ctx, GetGlobalEpochKey(app), epoch, 0)
+	// 与 config 包 newPolicyEpoch 格式一致：时间前缀 + 随机后缀，保证单调。
+	buf := make([]byte, 8)
+	if _, err := rand.Read(buf); err != nil {
+		return err
+	}
+	epoch := fmt.Sprintf("%016x-%s", uint64(time.Now().UnixNano()), hex.EncodeToString(buf))
+	return ApplyGlobalEpoch(ctx, app, epoch)
+}
+
+// ApplyGlobalEpoch 发布目标世代；重复发布同一世代幂等，旧世代不能回退新世代。
+// 单调性通过 epoch 中编码的时间戳实现：新世代始终“大于”旧世代，
+// 并发发布时用一次性锁串行化读改写，缓存异常时返回错误让调用方保留补偿记录。
+func ApplyGlobalEpoch(ctx context.Context, app, epoch string) error {
+	if app == "" || epoch == "" {
+		return gerror.New("登录世代参数不完整")
+	}
+	// 一次性锁只保护本次读改写窗口；用唯一值标识持有者，释放前确认仍是自己持有，
+	// 避免 TTL 到期后误删其他实例刚持有的锁。
+	lockKey := GetGlobalEpochGuardKey(app)
+	owner := rand.Text()
+	for i := 0; i < 100; i++ {
+		ok, err := cache.Instance().SetIfNotExist(ctx, lockKey, owner, globalEpochLockTTL)
+		if err != nil {
+			return err
+		}
+		if ok {
+			defer func() {
+				if value, e := cache.Instance().Get(ctx, lockKey); e == nil && value != nil && value.String() == owner {
+					_, _ = cache.Instance().Remove(ctx, lockKey)
+				}
+			}()
+			current, err := currentGlobalEpoch(ctx, app)
+			if err != nil {
+				return err
+			}
+			if current == epoch {
+				return nil
+			}
+			if current != "" && epochSortKey(epoch) <= epochSortKey(current) {
+				return gerror.New("旧任务不能覆盖较新的登录世代")
+			}
+			return cache.Instance().Set(ctx, GetGlobalEpochKey(app), epoch, 0)
+		}
+		select {
+		case <-ctx.Done():
+			return ctx.Err()
+		case <-time.After(20 * time.Millisecond):
+		}
+	}
+	return gerror.New("获取登录世代发布锁超时")
+}
+
+// epochSortKey 返回世代的单调排序键。
+// 新世代格式为 “16位十六进制UnixNano-随机”；旧部署可能只有随机串，
+// 统一映射到空串，保证任意新世代都能覆盖旧世代（兼容迁移不阻塞换代）。
+func epochSortKey(epoch string) string {
+	if len(epoch) > 20 && epoch[16] == '-' {
+		return epoch[:16]
+	}
+	return ""
+}
+
+// GetGlobalEpochGuardKey 全局世代发布锁，只保护单次读改写窗口。
+func GetGlobalEpochGuardKey(appName string) string {
+	return fmt.Sprintf("%v:%v", consts.CacheTokenGlobalEpochGuard, appName)
+}
+
+const globalEpochLockTTL = 500 * time.Millisecond
+
+// GlobalEpochMatches 比对缓存中的有效世代与期望值。
+// 缓存异常一律返回 false，调用方据此 fail closed，不放宽令牌校验。
+func GlobalEpochMatches(ctx context.Context, app, epoch string) bool {
+	if app == "" || epoch == "" {
+		return false
+	}
+	current, err := currentGlobalEpoch(ctx, app)
+	return err == nil && current == epoch
 }
 
 // Logout 注销登录
@@ -319,12 +395,17 @@ func Logout(r *ghttp.Request) (err error) {
 		err = errorLogin
 		return
 	}
+	return RevokeSession(ctx, claims, header)
+}
 
-	var (
-		authKey  = GetAuthKey(header)
-		tokenKey = GetTokenKey(claims.App, authKey)
-		bindKey  = GetBindKey(claims.App, claims.Id) // 兼容清理旧版绑定键
-	)
+// RevokeSession 撤销指定会话的令牌；后台强制下线复用同一套墓碑、删除和会话清理逻辑。
+func RevokeSession(ctx context.Context, claims *Claims, header string) (err error) {
+	if claims == nil || claims.App == "" || claims.Id <= 0 || header == "" {
+		return errorLogin
+	}
+	authKey := GetAuthKey(header)
+	tokenKey := GetTokenKey(claims.App, authKey)
+	bindKey := GetBindKey(claims.App, claims.Id) // 兼容清理旧版绑定键
 
 	// 与续期协程共用一把锁，避免注销后旧令牌被异步续期写回
 	lock := lockRefresh(claims.App, claims.Id)
@@ -352,6 +433,18 @@ func Logout(r *ghttp.Request) (err error) {
 		}
 	}
 	return
+}
+
+// RevokeAuthorization 解析原始令牌并撤销；用于持有建连凭据的在线连接强制下线。
+func RevokeAuthorization(ctx context.Context, header string) error {
+	if header == "" {
+		return errorLogin
+	}
+	claims, err := parseToken(ctx, header)
+	if err != nil {
+		return errorLogin
+	}
+	return RevokeSession(ctx, claims, header)
 }
 
 // ParseLoginUser 解析登录用户信息

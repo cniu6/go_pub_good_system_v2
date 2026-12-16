@@ -16,6 +16,10 @@ type WebSocketMessageHandler = (message: WebSocketMessage) => void;
 
 let socket: WebSocket | undefined;
 let isActive = false;
+// 服务端强制下线后不再重连；只有会话凭据变化或页面刷新才允许重新建连。
+let kicked = false;
+// 握手超时：服务端慢/代理卡住时不能让 socket 永远停留在 CONNECTING。
+const handshakeTimeout = 10000;
 const messageHandler = new Map<string, WebSocketMessageHandler>();
 
 export default () => {
@@ -48,10 +52,12 @@ export default () => {
   const useUserStore = useUserStoreWidthOut();
   let lockReconnect = false;
   let timer: ReturnType<typeof setTimeout>;
+  let handshakeTimer: ReturnType<typeof setTimeout>;
   const createSocket = () => {
     console.log('[WebSocket] createSocket...');
     const wsAddr = useUserStore.config?.wsAddr;
-    if (!useUserStore.token || !wsAddr) return;
+    if (!useUserStore.token || !wsAddr || kicked) return;
+    let current: WebSocket;
     try {
       // 站内地址继承浏览器看到的协议和端口，不受代理到 Go 的内部 HTTP 连接影响。
       const url = new URL(wsAddr, window.location.origin);
@@ -59,8 +65,17 @@ export default () => {
       if (url.protocol === 'http:') url.protocol = 'ws:';
       url.searchParams.delete('authorization');
       // 浏览器不支持自定义 Authorization 头；凭据放在握手头中，服务端只回显 hotgo。
-      socket = new WebSocket(url.href, ['hotgo', `hotgo-auth.${useUserStore.token}`]);
-      init();
+      current = new WebSocket(url.href, ['hotgo', `hotgo-auth.${useUserStore.token}`]);
+      socket = current;
+      init(current);
+      // 慢握手必须超时关闭，否则 onclose 永远不会触发，重连链也停摆。
+      clearTimeout(handshakeTimer);
+      handshakeTimer = setTimeout(() => {
+        if (current === socket && current.readyState === WebSocket.CONNECTING) {
+          console.warn('[WebSocket] 握手超时，关闭连接后重试');
+          current.close();
+        }
+      }, handshakeTimeout);
       if (lockReconnect) {
         lockReconnect = false;
       }
@@ -79,7 +94,8 @@ export default () => {
   };
 
   const reconnect = () => {
-    if (!useUserStore.token || !useUserStore.config?.wsAddr || lockReconnect) return;
+    // 有效登录断开后允许重连；强制下线（kick）不再重连，避免旧凭据复活会话。
+    if (kicked || !useUserStore.token || !useUserStore.config?.wsAddr || lockReconnect) return;
     lockReconnect = true;
     clearTimeout(timer);
     timer = setTimeout(() => {
@@ -87,11 +103,10 @@ export default () => {
     }, 1000 * 10);
   };
 
-  const init = () => {
-    const current = socket;
-    if (!current) return;
+  const init = (current: WebSocket) => {
     current.onopen = function (_) {
       if (current !== socket) return;
+      clearTimeout(handshakeTimer);
       console.log('[WebSocket] 已连接');
       heartCheck.reset().start();
       isActive = true;
@@ -116,16 +131,19 @@ export default () => {
     current.onerror = function (_) {
       if (current !== socket) return;
       console.log('[WebSocket] 发生错误');
-      reconnect();
+      clearTimeout(handshakeTimer);
       isActive = false;
+      // 错误后由 onclose 统一重连，避免同一连接重复触发。
     };
 
     current.onclose = function (_) {
       if (current !== socket) return;
       console.log('[WebSocket] 已关闭');
+      clearTimeout(handshakeTimer);
       heartCheck.reset();
-      reconnect();
       isActive = false;
+      if (kicked) return;
+      reconnect();
     };
 
     window.onbeforeunload = function () {
@@ -139,7 +157,10 @@ export default () => {
     [() => useUserStore.token, () => useUserStore.config?.wsAddr],
     ([token, address]) => {
       clearTimeout(timer);
+      clearTimeout(handshakeTimer);
       lockReconnect = false;
+      // 凭据变化意味着一次全新登录，撤销之前强制下线的锁定。
+      kicked = false;
       heartCheck.reset();
       const previous = socket;
       socket = undefined;
@@ -169,6 +190,12 @@ function onMessage(message: WebSocketMessage) {
   if (!handled) {
     console.log('[WebSocket] messageHandler not registered. message:' + JSON.stringify(message));
   }
+}
+
+// 服务端强制下线时锁定自动重连；只有凭据变化才会解除。
+export function markKicked(): void {
+  kicked = true;
+  isActive = false;
 }
 
 // 发送消息

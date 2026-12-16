@@ -13,6 +13,7 @@ import (
 
 	"github.com/gogf/gf/v2/container/garray"
 	"github.com/gogf/gf/v2/errors/gcode"
+	"github.com/gogf/gf/v2/errors/gerror"
 	"github.com/gogf/gf/v2/frame/g"
 	"github.com/gogf/gf/v2/net/ghttp"
 	"github.com/gogf/gf/v2/os/gctx"
@@ -38,6 +39,13 @@ const tokenCheckInterval = time.Second
 // 单次令牌校验允许的最长时间；缓存后端异常时不能让读写协程无限阻塞。
 const tokenCheckTimeout = 2 * time.Second
 
+// 客户端帧读取超时；半开连接或慢速握手不能永久占用读协程。
+// 心跳间隔远小于此值，正常连接不会被误断。
+const readDeadline = 70 * time.Second
+
+// 发送队列满时按上限记录丢弃计数与最近事件，避免慢消费者静默丢消息。
+const maxDroppedEvents = 8
+
 // 用户登录
 type login struct {
 	UserId int64
@@ -61,6 +69,8 @@ type Client struct {
 	closeOnce     sync.Once       // 保证 close 幂等
 	terminalKick  atomic.Bool     // 令牌失效后的终止踢出状态；任何关闭路径都必须先读它
 	authToken     string          // 建连时使用的令牌，仅用于校验身份是否仍有效
+	droppedCount  atomic.Uint64   // 慢消费者丢弃的消息总数，供监控与恢复决策
+	droppedEvents garray.StrArray // 最近丢弃的事件名，有界保存便于定位
 	FirstTime     uint64          // 首次连接时间
 	heartbeatTime atomic.Uint64   // 用户上次心跳时间，跨平台保证原子读写及对齐
 	Tags          garray.StrArray // 标签
@@ -91,6 +101,23 @@ func NewClient(r *ghttp.Request, socket *websocket.Conn, firstTime uint64) (clie
 	return
 }
 
+// KickClient 在服务端撤销目标连接所属会话后，以最高优先级向该连接写出 kick。
+// 凭据只在本包内部读取，绝不通过公共 accessor 暴露原始令牌；撤销失败时不发踢出消息，
+// 避免令牌仍然有效却让客户端误以为已被强制下线（断开后仍可凭有效令牌重连）。
+func KickClient(ctx context.Context, client *Client) error {
+	if client == nil || client.User == nil || client.User.Id <= 0 || client.User.App == "" {
+		return gerror.New("客户端已离线")
+	}
+	if client.authToken == "" {
+		return gerror.New("客户端登录凭据缺失")
+	}
+	if err := token.RevokeAuthorization(ctx, client.authToken); err != nil {
+		return err
+	}
+	client.kickAndClose()
+	return nil
+}
+
 // isClosed 判断是否已关闭；仅依赖 done channel，不使用裸 bool。
 func (c *Client) isClosed() bool {
 	if c == nil || c.done == nil {
@@ -104,7 +131,7 @@ func (c *Client) isClosed() bool {
 	}
 }
 
-// tokenValid 逐条读写前校验建连令牌是否仍然有效，不续期。
+// tokenValid 校验建连令牌是否仍然有效，不续期。
 // 缓存读取、令牌撤销、世代不匹配等任何异常都按失效处理（fail closed）。
 func (c *Client) tokenValid() bool {
 	if c == nil || c.authToken == "" {
@@ -174,6 +201,8 @@ func (c *Client) read() {
 
 	// 读协程只负责从 socket 取帧；主循环按 1 秒周期检查空闲连接，
 	// 并在处理每条消息前紧邻校验令牌，避免长时间阻塞在 ReadMessage 上。
+	// 设置读超时，半开连接或慢速握手不能永久占用读协程。
+	_ = c.Socket.SetReadDeadline(time.Now().Add(readDeadline))
 	type readResult struct {
 		message []byte
 		err     error
@@ -182,6 +211,10 @@ func (c *Client) read() {
 	go func() {
 		for {
 			_, message, err := c.Socket.ReadMessage()
+			// 每次成功读帧后顺延读超时，心跳由前端按 5 秒发送，远低于该阈值。
+			if err == nil {
+				_ = c.Socket.SetReadDeadline(time.Now().Add(readDeadline))
+			}
 			select {
 			case results <- readResult{message: message, err: err}:
 			case <-c.done:
@@ -304,8 +337,27 @@ func (c *Client) SendMsg(msg *WResponse) {
 	case c.Send <- msg:
 	case <-c.done:
 	default:
-		g.Log().Warningf(mctx, "websocket client %s send queue full, drop event:%s", c.ID, msg.Event)
+		// 队列满时记录可观测指标；调用方/监控可据此发现慢消费者，
+		// 并在连接恢复后补发关键数据，不再静默丢弃。
+		c.droppedCount.Add(1)
+		c.droppedEvents.Append(msg.Event)
+		for c.droppedEvents.Len() > maxDroppedEvents {
+			_, _ = c.droppedEvents.PopLeft()
+		}
+		g.Log().Warningf(mctx, "websocket client %s send queue full, drop event:%s total:%d",
+			c.ID, msg.Event, c.droppedCount.Load())
 	}
+}
+
+// DroppedMessages 返回慢消费者累计丢弃数与最近事件名（只读快照）。
+func (c *Client) DroppedMessages() (uint64, []string) {
+	if c == nil {
+		return 0, nil
+	}
+	recent := c.droppedEvents.Slice()
+	snapshot := make([]string, len(recent))
+	copy(snapshot, recent)
+	return c.droppedCount.Load(), snapshot
 }
 
 // Context is alias for function GetCtx.

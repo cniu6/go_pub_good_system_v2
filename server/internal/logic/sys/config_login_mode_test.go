@@ -172,3 +172,32 @@ func TestCanChangeLoginMode(t *testing.T) {
 		t.Fatal("super admin must be allowed to change login mode")
 	}
 }
+
+func TestLoginModePendingJSONRoundTrip(t *testing.T) {
+	pending := &loginModePending{Epoch: "epoch-1", Mode: 2, OperatorId: 7}
+	got := mustPendingJSON(pending)
+	var decoded loginModePending
+	if err := json.Unmarshal([]byte(got), &decoded); err != nil {
+		t.Fatal(err)
+	}
+	if decoded != *pending {
+		t.Fatalf("pending round trip = %+v, want %+v", decoded, *pending)
+	}
+	if empty := mustPendingJSON(&loginModePending{}); empty == "" {
+		t.Fatal("pending JSON must never be empty")
+	}
+}
+
+func TestNewPolicyEpochIsUnique(t *testing.T) {
+	seen := make(map[string]bool)
+	for i := 0; i < 32; i++ {
+		epoch, err := newPolicyEpoch()
+		if err != nil || epoch == "" {
+			t.Fatalf("newPolicyEpoch = %q, %v", epoch, err)
+		}
+		if seen[epoch] {
+			t.Fatal("duplicate policy epoch")
+		}
+		seen[epoch] = true
+	}
+}

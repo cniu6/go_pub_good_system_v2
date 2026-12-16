@@ -7,11 +7,14 @@ package sys
 
 import (
 	"context"
+	"crypto/rand"
 	"database/sql"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"strconv"
+	"time"
 
 	"hotgo/internal/consts"
 	"hotgo/internal/dao"
@@ -84,6 +87,12 @@ func (s *sSysConfig) LoadConfig(ctx context.Context) (err error) {
 		return
 	}
 	token.SetConfig(tk)
+
+	// 启动时补偿提交后尚未发布的登录模式撤销；失败只告警，不阻断其他配置加载。
+	if err = reconcileLoginModePending(ctx); err != nil {
+		g.Log().Warningf(ctx, "登录模式撤销补偿失败: %+v", err)
+		err = nil
+	}
 
 	// 更多
 	// ...
@@ -194,7 +203,13 @@ func (s *sSysConfig) GetLoadGenerate(ctx context.Context) (conf *model.GenerateC
 	return
 }
 
-const loginMultiLoginKey = "loginMultiLogin"
+const (
+	loginMultiLoginKey = "loginMultiLogin"
+	// loginPolicyGroup 是登录策略专用的内部配置分组，禁止经通用配置接口读写。
+	loginPolicyGroup = "__session_policy"
+	// loginPolicyPendingKey 保存尚未发布到缓存的全局登录世代与目标模式。
+	loginPolicyPendingKey = "__login_mode_pending"
+)
 
 // loginModeFromBool 把专用接口的布尔入参转换为数据库存值：1=多端，2=单端。
 func loginModeFromBool(multiLogin bool) int {
@@ -354,21 +369,141 @@ func tokenConfigForMode(ctx context.Context, target int) (*model.TokenConfig, er
 	return cfg, nil
 }
 
-// revokeIfModeChanged 模式真正变化时撤销全部旧令牌。放在事务内，失败即回滚整组写入。
-func revokeIfModeChanged(ctx context.Context, changed bool) error {
-	if !changed {
-		return nil
+// loginModePending 是 durable 的换代同步记录：DB 配置提交时一起写入，
+// 缓存发布成功后才条件删除。它让“已提交但缓存不可用”可以重试，而不是静默不一致。
+type loginModePending struct {
+	Id         int64  `json:"-"` // 数据库主键，仅内部清理使用
+	Epoch      string `json:"epoch"`
+	Mode       int    `json:"mode"`
+	OperatorId int64  `json:"operatorId"`
+}
+
+// writeLoginModePending 在同一事务内写入待同步世代。事务回滚时该行一并回滚，
+// 因此数据库回滚不会撤销任何有效会话。
+func writeLoginModePending(ctx context.Context, target int, epoch string) error {
+	if epoch == "" {
+		return gerror.New("登录模式撤销世代不能为空")
 	}
-	if err := token.RevokeAll(ctx, consts.AppAdmin); err != nil {
-		return gerror.Wrap(err, "切换登录模式后清理旧会话失败")
+	pending := &loginModePending{
+		Epoch:      epoch,
+		Mode:       target,
+		OperatorId: contexts.GetUserId(ctx),
+	}
+	raw, err := json.Marshal(pending)
+	if err != nil {
+		return gerror.Wrap(err, "编码登录模式撤销记录失败")
+	}
+	cols := dao.SysConfig.Columns()
+	_, err = dao.SysConfig.Ctx(ctx).Data(g.Map{
+		cols.Group:        loginPolicyGroup,
+		cols.Name:         "登录模式待同步撤销",
+		cols.Type:         consts.ConfigTypeString,
+		cols.Key:          loginPolicyPendingKey,
+		cols.Value:        string(raw),
+		cols.DefaultValue: "",
+		cols.Status:       consts.StatusEnabled,
+	}).Insert()
+	if err != nil {
+		return gerror.Wrap(err, "记录登录模式撤销状态失败")
 	}
 	return nil
 }
 
-// publishLoginMode 仅在事务提交成功后发布新策略与集群同步。
+// readLoginModePending 读取当前待同步记录；缺行表示无需同步。
+// lock 为 true 时在事务中对行加锁，用于发布阶段的读改写串行化。
+func readLoginModePending(ctx context.Context, lock bool) (*loginModePending, error) {
+	cols := dao.SysConfig.Columns()
+	model := dao.SysConfig.Ctx(ctx).
+		Fields(cols.Value, cols.Id).
+		Where(cols.Group, loginPolicyGroup).
+		Where(cols.Key, loginPolicyPendingKey).
+		OrderDesc(cols.Id)
+	if lock {
+		model = model.LockUpdate()
+	}
+	record, err := model.One()
+	if err != nil && !errors.Is(err, sql.ErrNoRows) {
+		return nil, gerror.Wrap(err, "读取登录模式撤销状态失败")
+	}
+	if err != nil || record == nil || record.IsEmpty() {
+		return nil, nil
+	}
+	row := record.Map()
+	pending := new(loginModePending)
+	if err = json.Unmarshal([]byte(gconv.String(row[cols.Value])), pending); err != nil {
+		return nil, gerror.Wrap(err, "登录模式撤销状态损坏")
+	}
+	pending.Id = gconv.Int64(row[cols.Id])
+	if pending.Epoch == "" {
+		return nil, gerror.New("登录模式撤销状态缺少世代")
+	}
+	return pending, nil
+}
+
+// reconcileLoginModePending 发布待同步世代并按值条件清理记录。
+// 在事务内对 pending 行加写锁并重新读取，锁内完成缓存发布与条件删除：
+// 旧任务即便先拿到锁也只能发布被锁住的当前世代，不能覆盖后写入的新记录；
+// token.ApplyGlobalEpoch 的单调校验作为第二道保障。缓存异常保留数据库记录供下次重试。
+func reconcileLoginModePending(ctx context.Context) error {
+	return dao.SysConfig.Transaction(ctx, func(txCtx context.Context, _ gdb.TX) (err error) {
+		pending, err := readLoginModePending(txCtx, true)
+		if err != nil || pending == nil {
+			return err
+		}
+		if err = token.ApplyGlobalEpoch(txCtx, consts.AppAdmin, pending.Epoch); err != nil {
+			return gerror.Wrap(err, "发布登录模式撤销世代失败，将在下次同步重试")
+		}
+		cols := dao.SysConfig.Columns()
+		// 删除当前及更早的待同步记录；更高 id 的新记录留给持有它的任务处理。
+		if _, err = dao.SysConfig.Ctx(txCtx).
+			Where(cols.Group, loginPolicyGroup).
+			Where(cols.Key, loginPolicyPendingKey).
+			WhereLTE(cols.Id, pending.Id).
+			Delete(); err != nil {
+			return gerror.Wrap(err, "清理登录模式撤销状态失败，将在下次同步重试")
+		}
+		return nil
+	})
+}
+
+func mustPendingJSON(pending *loginModePending) string {
+	raw, _ := json.Marshal(pending)
+	return string(raw)
+}
+
+// newPolicyEpoch 生成带单调时间前缀的换代标识：
+// 前 16 位为零填充的 UnixNano 十六进制，保证新世代的排序键始终大于旧世代；
+// 后缀为随机值，避免并发换代碰撞。格式：16位时间-hex + "-" + 16位随机-hex。
+func newPolicyEpoch() (string, error) {
+	buf := make([]byte, 16)
+	if _, err := rand.Read(buf); err != nil {
+		return "", gerror.Wrap(err, "生成登录世代失败")
+	}
+	return fmt.Sprintf("%016x-%s", uint64(time.Now().UnixNano()), hex.EncodeToString(buf[:8])), nil
+}
+
+// stageLoginModeRevoke 在事务内准备新一轮全局世代并写入 durable 待同步记录。
+func stageLoginModeRevoke(ctx context.Context, changed bool, target int) (epoch string, err error) {
+	if !changed {
+		return "", nil
+	}
+	epoch, err = newPolicyEpoch()
+	if err != nil {
+		return "", err
+	}
+	if err = writeLoginModePending(ctx, target, epoch); err != nil {
+		return "", err
+	}
+	return epoch, nil
+}
+
+// publishLoginMode 仅在事务提交成功后发布新策略、撤销旧令牌并同步集群。
 func (s *sSysConfig) publishLoginMode(ctx context.Context, cfg *model.TokenConfig, changed bool) {
 	token.SetConfig(cfg)
 	if changed {
+		if err := reconcileLoginModePending(ctx); err != nil {
+			g.Log().Warningf(ctx, "登录模式撤销待同步，等待下次补偿: %+v", err)
+		}
 		global.PublishClusterSync(ctx, consts.ClusterSyncSysconfig, nil)
 	}
 }
@@ -387,7 +522,8 @@ func (s *sSysConfig) UpdateLoginMode(ctx context.Context, multiLogin bool) (err 
 		if err != nil {
 			return
 		}
-		return revokeIfModeChanged(ctx, changed)
+		_, err = stageLoginModeRevoke(ctx, changed, target)
+		return err
 	})
 	if err != nil {
 		return
@@ -413,6 +549,10 @@ func (s *sSysConfig) GetConfigByGroup(ctx context.Context, in *sysin.GetConfigIn
 	if in.Group == "" {
 		err = gerror.New("分组不能为空")
 		return
+	}
+	// 内部策略分组仅服务内部同步，禁止经通用配置接口读取。
+	if in.Group == loginPolicyGroup {
+		return nil, gerror.New("配置分组不存在")
 	}
 
 	var models []*entity.SysConfig
@@ -461,6 +601,15 @@ func (s *sSysConfig) UpdateConfigByGroup(ctx context.Context, in *sysin.UpdateCo
 	if in.Group == "" {
 		err = gerror.New("分组不能为空")
 		return
+	}
+	// 内部策略分组只能由登录模式安全链写入，禁止通用接口篡改。
+	if in.Group == loginPolicyGroup {
+		return gerror.New("配置分组不存在")
+	}
+	for k := range in.List {
+		if k == loginPolicyPendingKey || k == loginMultiLoginKey && in.Group != "login" {
+			return gerror.New("配置键不合法")
+		}
 	}
 	var (
 		mod    = dao.SysConfig.Ctx(ctx)
@@ -517,8 +666,9 @@ func (s *sSysConfig) UpdateConfigByGroup(ctx context.Context, in *sysin.UpdateCo
 			if err != nil {
 				return
 			}
-			// 撤销失败直接回滚整个 login 组，避免其它字段半保存。
-			return revokeIfModeChanged(ctx, modeChanged)
+			// 待同步记录与配置同事务写入；数据库回滚时一并撤销，不会误踢任何会话。
+			_, err = stageLoginModeRevoke(ctx, modeChanged, loginModeTarget)
+			return err
 		}
 		return s.syncUpdate(ctx, in)
 	})

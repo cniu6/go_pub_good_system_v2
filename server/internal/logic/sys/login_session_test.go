@@ -11,6 +11,7 @@ import (
 	"hotgo/internal/model"
 	"hotgo/internal/model/input/adminin"
 	"hotgo/internal/service"
+	"hotgo/internal/websocket"
 )
 
 // 说明：跨账号数据范围的“放行”路径依赖真实 AdminMember.FilterAuthModel(ctx, id).Count()，
@@ -185,5 +186,35 @@ func TestUpdateLoginModePermissionIsolation(t *testing.T) {
 	err = s.UpdateLoginMode(sessionTestCtx(0), &adminin.UpdateLoginModeInp{MultiLogin: true})
 	if err == nil || !strings.Contains(err.Error(), "登录身份缺失") {
 		t.Fatalf("UpdateLoginMode without identity err = %v, want identity error", err)
+	}
+}
+
+// TestKickConnectionRejectsOtherAppWithSameUID 同 UID 的 API 连接不能被后台强制下线入口撤销，
+// 避免不同应用会话因 ID 碰撞串号；该校验发生在任何令牌撤销之前。
+func TestKickConnectionRejectsOtherAppWithSameUID(t *testing.T) {
+	member := &sessionTestMember{superIds: map[int64]bool{7: true}}
+	installSessionTestServices(t, member, &sessionTestRole{allow: true}, nil)
+	s := NewSysLoginSession()
+
+	apiClient := &websocket.Client{
+		ID:   "api-connection-uid-7",
+		User: &model.Identity{Id: 7, App: consts.AppApi},
+	}
+	websocket.Manager().AddClients(apiClient)
+	t.Cleanup(func() {
+		websocket.Manager().DelClients(apiClient)
+	})
+
+	if err := s.KickConnection(sessionTestCtx(7), apiClient.ID); err == nil {
+		t.Fatal("cross-app connection was accepted by admin force-offline")
+	}
+}
+
+// TestKickConnectionRejectsMissingConnection 不存在的连接不应触发任何会话撤销。
+func TestKickConnectionRejectsMissingConnection(t *testing.T) {
+	member := &sessionTestMember{superIds: map[int64]bool{7: true}}
+	installSessionTestServices(t, member, &sessionTestRole{allow: true}, nil)
+	if err := NewSysLoginSession().KickConnection(sessionTestCtx(7), "missing-connection"); err == nil {
+		t.Fatal("missing connection should be rejected")
 	}
 }

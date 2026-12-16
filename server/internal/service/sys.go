@@ -411,6 +411,8 @@ type (
 		List(ctx context.Context, in *adminin.LoginSessionListInp) (list []*adminin.LoginSessionModel, err error)
 		// Kick 踢出登录设备，跨账号操作由业务层校验权限与数据范围
 		Kick(ctx context.Context, in *adminin.KickSessionInp) (err error)
+		// KickConnection 撤销在线连接所属的登录会话
+		KickConnection(ctx context.Context, connectionID string) error
 		// UpdateLoginMode 切换单端/多端登录，仅超级管理员可用
 		UpdateLoginMode(ctx context.Context, in *adminin.UpdateLoginModeInp) (err error)
 	}

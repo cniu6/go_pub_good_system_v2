@@ -11,6 +11,7 @@ import (
 	"hotgo/internal/library/token"
 	"hotgo/internal/model/input/adminin"
 	"hotgo/internal/service"
+	"hotgo/internal/websocket"
 )
 
 type sSysLoginSession struct{}
@@ -102,6 +103,24 @@ func (s *sSysLoginSession) Kick(ctx context.Context, in *adminin.KickSessionInp)
 		return
 	}
 	return token.KickSession(ctx, consts.AppAdmin, targetId, in.SessionId, in.Authorization)
+}
+
+// KickConnection 强制下线指定在线连接：鉴权、服务端会话撤销和踢出均由业务层串起，
+// 控制器不接触原始令牌，也不依赖建连凭据的跨层 accessor。
+func (s *sSysLoginSession) KickConnection(ctx context.Context, connectionID string) (err error) {
+	if connectionID == "" {
+		return gerror.New("会话标识不能为空")
+	}
+	client := websocket.Manager().GetClient(connectionID)
+	if client == nil || client.User == nil || client.User.Id <= 0 || client.User.App != consts.AppAdmin {
+		return gerror.New("客户端已离线")
+	}
+
+	// 目标必须在操作者的数据范围内；不按当前登录者的角色放宽到别的账号。
+	if _, err = s.resolveTarget(ctx, client.User.Id); err != nil {
+		return
+	}
+	return websocket.KickClient(ctx, client)
 }
 
 // UpdateLoginMode 切换登录模式，仅超级管理员可操作，配置写入仍由 SysConfig 负责。

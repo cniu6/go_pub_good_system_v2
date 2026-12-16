@@ -1,7 +1,7 @@
 import { SocketEnum } from '@/enums/socketEnum';
 import { useUserStoreWidthOut } from '@/store/modules/user';
 import { notificationStoreWidthOut } from '@/store/modules/notification';
-import { addOnMessage, WebSocketMessage } from '@/utils/websocket/index';
+import { addOnMessage, markKicked, WebSocketMessage } from '@/utils/websocket/index';
 
 // 注册全局消息监听
 export function registerGlobalMessage() {
@@ -12,6 +12,8 @@ export function registerGlobalMessage() {
 
   // 强制退出
   addOnMessage(SocketEnum.EventKick, function (_message: WebSocketMessage) {
+    // 先锁定自动重连，再清理会话；避免 socket.onclose 用尚未失效的凭据立即重连。
+    markKicked();
     const useUserStore = useUserStoreWidthOut();
     useUserStore.clearSession();
     location.reload();
