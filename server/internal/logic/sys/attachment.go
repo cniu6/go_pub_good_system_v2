@@ -80,7 +80,8 @@ func (s *sSysAttachment) List(ctx context.Context, in *sysin.AttachmentListInp) 
 	}
 
 	if in.Name != "" {
-		mod = mod.WhereLike(dao.SysAttachment.Columns().Name, attachmentLikeKeyword(in.Name))
+		nameCol := dao.SysAttachment.Columns().Name
+		mod = mod.Where(nameCol+" LIKE ? ESCAPE '!'", attachmentLikeKeyword(in.Name))
 	}
 
 	if in.Status > 0 {
@@ -126,8 +127,8 @@ func (s *sSysAttachment) ClearKind(ctx context.Context, in *sysin.AttachmentClea
 	return
 }
 
-// attachmentLikeKeyword 转义 LIKE 查询中的通配符，防止用户输入 %、_ 被当作通配符
-var attachmentLikeEscaper = strings.NewReplacer(`\`, `\\`, `%`, `\%`, `_`, `\_`)
+// attachmentLikeKeyword 转义 LIKE 查询中的通配符，并配合 ESCAPE '!' 兼容 MySQL/PostgreSQL/SQLite。
+var attachmentLikeEscaper = strings.NewReplacer("!", "!!", "%", "!%", "_", "!_")
 
 func attachmentLikeKeyword(s string) string {
 	return "%" + attachmentLikeEscaper.Replace(s) + "%"

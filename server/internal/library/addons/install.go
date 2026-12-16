@@ -30,12 +30,18 @@ func GetModel(ctx context.Context) *gdb.Model {
 }
 
 func ScanInstall(m Module) (record *InstallRecord, err error) {
+	if m == nil || m.GetSkeleton() == nil {
+		return nil, gerror.New("插件不存在或未注册")
+	}
 	err = GetModel(m.Ctx()).Where(dao.SysAddonsInstall.Columns().Name, m.GetSkeleton().Name).Scan(&record)
 	return
 }
 
 // IsInstall 模块是否已安装
 func IsInstall(m Module) bool {
+	if m == nil {
+		return false
+	}
 	record, err := ScanInstall(m)
 	if err != nil {
 		g.Log().Debugf(m.Ctx(), "addons.IsInstall err:%+v", err)

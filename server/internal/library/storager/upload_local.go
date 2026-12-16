@@ -84,31 +84,50 @@ func (d *LocalDrive) UploadPart(ctx context.Context, in *UploadPartParams) (res 
 	// 分片文件存放路径。不同用户/应用上传同一文件时 md5 相同，必须用上传事件ID隔离，否则会互相覆盖和误删
 	partFilePath := spStr + config.LocalPath + "tmp/" + filepath.Base(strings.ReplaceAll(in.mp.UploadId, ":", "_"))
 
-	// 写入文件
+	// 写入本片到独立暂存目录，校验通过后再移入分片目录；超限只清理本片，避免误删已上传分片和进度。
 	in.File.Filename = gconv.String(in.Index)
-	if _, err = in.File.Save(partFilePath, false); err != nil {
-		return
+	stagingDir := partFilePath + ".staging"
+	stagingPart := filepath.Join(stagingDir, gconv.String(in.Index))
+	if err = os.RemoveAll(stagingDir); err != nil {
+		return nil, gerror.Wrap(err, "清理分片暂存目录失败")
 	}
-
-	// 使用实际落盘字节校验，避免客户端声明小体积后上传超限内容
-	partInfo, statErr := os.Stat(filepath.Join(partFilePath, gconv.String(in.Index)))
+	if err = os.MkdirAll(stagingDir, 0o700); err != nil {
+		return nil, gerror.Wrap(err, "创建分片暂存目录失败")
+	}
+	if _, err = in.File.Save(stagingDir, false); err != nil {
+		_ = os.RemoveAll(stagingDir)
+		return nil, gerror.Wrap(err, "保存分片临时文件失败")
+	}
+	partInfo, statErr := os.Stat(stagingPart)
 	if statErr != nil {
+		_ = os.RemoveAll(stagingDir)
 		return nil, gerror.Wrap(statErr, "读取分片文件信息失败")
 	}
+	// 使用实际落盘字节校验，避免客户端声明小体积后上传超限内容
 	if in.mp.Meta.Size > 0 && partInfo.Size() > in.mp.Meta.Size {
-		_ = os.RemoveAll(partFilePath)
+		_ = os.RemoveAll(stagingDir)
 		return nil, gerror.New("分片大小超过声明的文件大小")
 	}
 	if config.FileSize > 0 {
-		written, err := dirSize(partFilePath)
-		if err != nil {
-			return nil, err
+		written, sizeErr := dirSize(partFilePath)
+		if sizeErr != nil {
+			_ = os.RemoveAll(stagingDir)
+			return nil, sizeErr
 		}
-		if written > config.FileSize*1024*1024 {
-			_ = os.RemoveAll(partFilePath)
+		if written+partInfo.Size() > config.FileSize*1024*1024 {
+			_ = os.RemoveAll(stagingDir)
 			return nil, gerror.New("文件大小超过限制")
 		}
 	}
+	if err = os.MkdirAll(partFilePath, 0o755); err != nil {
+		_ = os.RemoveAll(stagingDir)
+		return nil, gerror.Wrap(err, "创建分片目录失败")
+	}
+	if err = os.Rename(stagingPart, filepath.Join(partFilePath, gconv.String(in.Index))); err != nil {
+		_ = os.RemoveAll(stagingDir)
+		return nil, gerror.Wrap(err, "保存分片文件失败")
+	}
+	_ = os.RemoveAll(stagingDir)
 
 	// 更新上传进度
 	in.mp.UploadedIndex = append(in.mp.UploadedIndex, in.Index)

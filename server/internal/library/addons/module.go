@@ -101,15 +101,11 @@ func RegisterModule(m Module) Module {
 	return m
 }
 
-// GetModule 获取指定名称模块
+// GetModule 按名称查找已注册的模块，未知名称由调用方处理。
 func GetModule(name string) Module {
 	mLock.Lock()
 	defer mLock.Unlock()
-	m, ok := modules[name]
-	if !ok {
-		panic("implement not found for interface " + name + ", forgot register?")
-	}
-	return m
+	return modules[name]
 }
 
 // GetSkeletons 获取所有模块骨架

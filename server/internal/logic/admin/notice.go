@@ -186,19 +186,19 @@ func (s *sAdminNotice) ApiList(ctx context.Context, in *adminin.NoticeListInp) (
 		WhereIn(cols.Type, []int{consts.NoticeTypeNotify, consts.NoticeTypeNotice})
 
 	if in.Title != "" {
-		mod = mod.WhereLike("title", likeKeyword(in.Title))
+		mod = mod.Where(cols.Title+" LIKE ? ESCAPE '!'", likeKeyword(in.Title))
 	}
 
 	if in.Content != "" {
-		mod = mod.WhereLike("content", likeKeyword(in.Content))
+		mod = mod.Where(cols.Content+" LIKE ? ESCAPE '!'", likeKeyword(in.Content))
 	}
 
 	if in.Type > 0 {
-		mod = mod.Where("type", in.Type)
+		mod = mod.Where(cols.Type, in.Type)
 	}
 
 	if in.Status > 0 {
-		mod = mod.Where("status", in.Status)
+		mod = mod.Where(cols.Status, in.Status)
 	}
 
 	totalCount, err = mod.Count()
@@ -211,7 +211,7 @@ func (s *sAdminNotice) ApiList(ctx context.Context, in *adminin.NoticeListInp) (
 		return list, totalCount, nil
 	}
 
-	if err = mod.Page(in.Page, in.PerPage).Order("id desc").Scan(&list); err != nil {
+	if err = mod.Page(in.Page, in.PerPage).OrderDesc(cols.Id).Scan(&list); err != nil {
 		err = gerror.Wrap(err, consts.ErrorORM)
 		return list, totalCount, err
 	}
@@ -227,22 +227,23 @@ func (s *sAdminNotice) List(ctx context.Context, in *adminin.NoticeListInp) (lis
 		return
 	}
 
+	cols := dao.AdminNotice.Columns()
 	mod := s.Model(ctx)
 
 	if in.Title != "" {
-		mod = mod.WhereLike("title", likeKeyword(in.Title))
+		mod = mod.Where(cols.Title+" LIKE ? ESCAPE '!'", likeKeyword(in.Title))
 	}
 
 	if in.Content != "" {
-		mod = mod.WhereLike("content", likeKeyword(in.Content))
+		mod = mod.Where(cols.Content+" LIKE ? ESCAPE '!'", likeKeyword(in.Content))
 	}
 
 	if in.Type > 0 {
-		mod = mod.Where("type", in.Type)
+		mod = mod.Where(cols.Type, in.Type)
 	}
 
 	if in.Status > 0 {
-		mod = mod.Where("status", in.Status)
+		mod = mod.Where(cols.Status, in.Status)
 	}
 
 	totalCount, err = mod.Count()
@@ -255,7 +256,7 @@ func (s *sAdminNotice) List(ctx context.Context, in *adminin.NoticeListInp) (lis
 		return list, totalCount, nil
 	}
 
-	if err = mod.Page(in.Page, in.PerPage).Order("id desc").Scan(&list); err != nil {
+	if err = mod.Page(in.Page, in.PerPage).OrderDesc(cols.Id).Scan(&list); err != nil {
 		err = gerror.Wrap(err, consts.ErrorORM)
 		return list, totalCount, err
 	}
@@ -563,8 +564,8 @@ func (s *sAdminNotice) MessageList(ctx context.Context, in *adminin.NoticeMessag
 	return
 }
 
-// likeKeyword 转义 LIKE 查询中的通配符，防止用户输入 %、_ 被当作通配符
-var likeEscaper = strings.NewReplacer(`\`, `\\`, `%`, `\%`, `_`, `\_`)
+// likeKeyword 转义 LIKE 查询中的通配符，并配合 ESCAPE '!' 兼容 MySQL/PostgreSQL/SQLite。
+var likeEscaper = strings.NewReplacer("!", "!!", "%", "!%", "_", "!_")
 
 func likeKeyword(s string) string {
 	return "%" + likeEscaper.Replace(s) + "%"

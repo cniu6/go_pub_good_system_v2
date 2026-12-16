@@ -22,7 +22,10 @@ import (
 func (s *sMiddleware) ResponseHandler(r *ghttp.Request) {
 	r.Middleware.Next()
 
-	// 错误状态码接管
+	// 中间件已输出统一 JSON 时，不再追加默认的 403/404 提示。
+	if r.Response.BufferLength() > 0 && (r.Response.Status == 403 || r.Response.Status == 404) {
+		return
+	}
 	switch r.Response.Status {
 	case 403:
 		r.Response.Writeln("403 - 网站拒绝显示此网页")

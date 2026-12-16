@@ -16,7 +16,6 @@ import (
 	"github.com/gogf/gf/v2/net/ghttp"
 	"github.com/gogf/gf/v2/net/gtrace"
 	"github.com/gogf/gf/v2/os/gctx"
-	"github.com/gogf/gf/v2/text/gstr"
 	"go.opentelemetry.io/otel/attribute"
 	"hotgo/internal/consts"
 	"hotgo/internal/library/addons"
@@ -45,13 +44,13 @@ func NewMiddleware() *sMiddleware {
 	return &sMiddleware{
 		LoginUrl: "/common",
 		DemoWhiteList: g.Map{
-			"/admin/site/accountLogin": struct{}{}, // 账号登录
-			"/admin/site/mobileLogin":  struct{}{}, // 手机号登录
-			"/admin/genCodes/preview":  struct{}{}, // 预览代码
+			"/site/accountLogin": struct{}{}, // 账号登录
+			"/site/mobileLogin":  struct{}{}, // 手机号登录
+			"/genCodes/preview":  struct{}{}, // 预览代码
 		},
 		NotRecordRequest: g.Map{
-			"/admin/upload/file":       struct{}{}, // 上传文件
-			"/admin/upload/uploadPart": struct{}{}, // 上传分片
+			"/upload/file":       struct{}{}, // 上传文件
+			"/upload/uploadPart": struct{}{}, // 上传分片
 		},
 	}
 }
@@ -73,7 +72,7 @@ func (s *sMiddleware) Ctx(r *ghttp.Request) {
 	}
 
 	data := make(g.Map)
-	if _, ok := s.NotRecordRequest[r.URL.Path]; ok {
+	if _, ok := s.NotRecordRequest[adminRequestPath(r)]; ok {
 		data["request.body"] = gjson.New(nil)
 	} else {
 		data["request.body"] = gjson.New(r.GetBodyString())
@@ -92,30 +91,36 @@ func (s *sMiddleware) Ctx(r *ghttp.Request) {
 	r.Middleware.Next()
 }
 
-func getModule(path string) (module string) {
-	// 后台支持自定义多段访问前缀（如 /ops/api），优先按配置前缀识别，避免把首段误当成应用名
+func adminRequestPath(r *ghttp.Request) string {
+	prefix := strings.TrimRight(simple.RouterPrefix(r.Context(), consts.AppAdmin), "/")
+	if !strings.HasPrefix(r.URL.Path, prefix+"/") {
+		return ""
+	}
+	return strings.TrimPrefix(r.URL.Path, prefix)
+}
+
+func getModule(path string) string {
+	// 生产包的 WebSocket 入口可以位于后台前缀下，优先匹配最长的完整路径段。
 	ctx := context.Background()
+	best, length := "", 0
 	for _, app := range []string{consts.AppAdmin, consts.AppWebSocket, consts.AppApi, consts.AppHome} {
-		prefix := "/" + strings.Trim(g.Cfg().MustGet(ctx, "router."+app+".prefix", "/"+app).String(), "/")
-		if prefix == "/" {
+		prefix := "/" + strings.Trim(simple.RouterPrefix(ctx, app), "/")
+		if prefix == "/" && app == consts.AppAdmin {
+			best = app
 			continue
 		}
-		if path == prefix || strings.HasPrefix(path, prefix+"/") {
-			return app
+		if prefix != "/" && len(prefix) > length && (path == prefix || strings.HasPrefix(path, prefix+"/")) {
+			best, length = app, len(prefix)
 		}
 	}
-
-	slice := strings.Split(path, "/")
-	if len(slice) < 2 {
-		module = consts.AppDefault
-		return
+	if best != "" {
+		return best
 	}
-
-	if slice[1] == "" {
-		module = consts.AppDefault
-		return
+	first, _, _ := strings.Cut(strings.TrimPrefix(path, "/"), "/")
+	if first == "" {
+		return consts.AppDefault
 	}
-	return slice[1]
+	return first
 }
 
 // CORS allows Cross-origin resource sharing.
@@ -132,7 +137,7 @@ func (s *sMiddleware) DemoLimit(r *ghttp.Request) {
 	}
 
 	if r.Method == http.MethodPost {
-		if _, ok := s.DemoWhiteList[r.URL.Path]; ok {
+		if _, ok := s.DemoWhiteList[adminRequestPath(r)]; ok {
 			r.Middleware.Next()
 			return
 		}
@@ -146,39 +151,30 @@ func (s *sMiddleware) DemoLimit(r *ghttp.Request) {
 func (s *sMiddleware) Addon(r *ghttp.Request) {
 	var ctx = r.Context()
 
-	if contexts.Get(ctx).Module == "" {
-		g.Log().Warning(ctx, "application module is not initialized.")
+	app := contexts.GetModule(ctx)
+	if app == "" {
 		response.JsonExit(r, gcode.CodeInternalError.Code(), "服务模块未初始化")
-	}
-
-	// 用实际配置的应用前缀剥离，兼容自定义多段前缀（如 /ops/api）
-	path := r.URL.Path
-	if app := contexts.GetModule(ctx); app != "" {
-		prefix := simple.RouterPrefix(ctx, app)
-		path = strings.TrimPrefix(path, prefix)
-	}
-	path = strings.Trim(path, "/")
-	ss := gstr.Explode("/", path)
-	if len(ss) == 0 || ss[0] == "" {
-		g.Log().Warning(ctx, "addon was not recognized.")
-		response.JsonExit(r, gcode.CodeNotFound.Code(), "插件路由不存在")
 		return
 	}
-
-	module := addons.GetModule(ss[0])
-	if module == nil {
-		g.Log().Warningf(ctx, "addon module = nil, name:%v", ss[0])
+	prefix := strings.TrimRight(simple.RouterPrefix(ctx, app), "/")
+	path, matched := strings.CutPrefix(r.URL.Path, prefix+"/")
+	name, _, _ := strings.Cut(path, "/")
+	module := addons.GetModule(name)
+	if !matched || name == "" || module == nil {
+		r.Response.WriteHeader(http.StatusNotFound)
 		response.JsonExit(r, gcode.CodeNotFound.Code(), "插件不存在或未启用")
+		return
 	}
 
 	sk := module.GetSkeleton()
 	if sk == nil {
-		g.Log().Warningf(ctx, "addon skeleton = nil, name:%v", ss[0])
+		g.Log().Warningf(ctx, "addon skeleton = nil, name:%v", name)
 		response.JsonExit(r, gcode.CodeInternalError.Code(), "插件配置异常")
+		return
 	}
 
 	contexts.SetAddonName(ctx, sk.Name)
-	switch contexts.GetModule(ctx) {
+	switch app {
 	case consts.AppAdmin:
 		s.AdminRateLimitIP(r)
 	case consts.AppApi:
