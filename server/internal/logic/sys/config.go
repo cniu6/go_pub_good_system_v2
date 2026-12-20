@@ -35,6 +35,7 @@ import (
 	"github.com/gogf/gf/v2/database/gredis"
 	"github.com/gogf/gf/v2/errors/gerror"
 	"github.com/gogf/gf/v2/frame/g"
+	"github.com/gogf/gf/v2/os/gcron"
 	"github.com/gogf/gf/v2/os/gtime"
 	"github.com/gogf/gf/v2/util/gconv"
 )
@@ -49,11 +50,26 @@ func init() {
 	service.RegisterSysConfig(NewSysConfig())
 }
 
+// loginModeReconcileJob 周期补偿登录模式撤销世代的后台任务名。
+const loginModeReconcileJob = "login-mode-pending-reconcile"
+
 // InitConfig 初始化系统配置
 func (s *sSysConfig) InitConfig(ctx context.Context) {
 	if err := s.LoadConfig(ctx); err != nil {
 		g.Log().Fatalf(ctx, "InitConfig fail：%+v", err)
 	}
+	// 定时补偿：数据库提交成功但缓存暂时不可用时，pending 记录由周期任务重试发布，
+	// 不必等到下一次配置加载或集群同步。
+	if _, err := gcron.AddSingleton(ctx, "*/30 * * * * *", func(ctx context.Context) {
+		if err := reconcileLoginModePending(ctx); err != nil {
+			g.Log().Warningf(ctx, "登录模式撤销补偿失败: %+v", err)
+		}
+	}, loginModeReconcileJob); err != nil {
+		g.Log().Warningf(ctx, "注册登录模式撤销补偿任务失败: %+v", err)
+	}
+	simple.Event().Register(consts.EventServerClose, func(_ context.Context, _ ...interface{}) {
+		gcron.Remove(loginModeReconcileJob)
+	})
 }
 
 // LoadConfig 加载系统配置
@@ -498,14 +514,19 @@ func stageLoginModeRevoke(ctx context.Context, changed bool, target int) (epoch 
 }
 
 // publishLoginMode 仅在事务提交成功后发布新策略、撤销旧令牌并同步集群。
-func (s *sSysConfig) publishLoginMode(ctx context.Context, cfg *model.TokenConfig, changed bool) {
+// 返回撤销世代发布是否成功；失败时数据库已提交并保留待同步记录，
+// 调用方仍完成配置切换，后续由补偿任务重试发布，不把已提交的操作误报为失败。
+func (s *sSysConfig) publishLoginMode(ctx context.Context, cfg *model.TokenConfig, changed bool) (published bool) {
 	token.SetConfig(cfg)
+	published = true
 	if changed {
 		if err := reconcileLoginModePending(ctx); err != nil {
+			published = false
 			g.Log().Warningf(ctx, "登录模式撤销待同步，等待下次补偿: %+v", err)
 		}
 		global.PublishClusterSync(ctx, consts.ClusterSyncSysconfig, nil)
 	}
+	return published
 }
 
 // UpdateLoginMode 专用接口：切换单端/多端登录，写入数据库并立即生效。
