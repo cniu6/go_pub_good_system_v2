@@ -44,14 +44,15 @@ func (r *sessionTestRole) Verify(_ context.Context, _, _ string) bool {
 
 type sessionTestConfig struct {
 	service.ISysConfig
-	called bool
-	multi  bool
+	called  bool
+	multi   bool
+	pending bool
 }
 
-func (c *sessionTestConfig) UpdateLoginMode(_ context.Context, multiLogin bool) error {
+func (c *sessionTestConfig) UpdateLoginMode(_ context.Context, multiLogin bool) (bool, error) {
 	c.called = true
 	c.multi = multiLogin
-	return nil
+	return c.pending, nil
 }
 
 func sessionTestCtx(userId int64) context.Context {
@@ -169,7 +170,7 @@ func TestUpdateLoginModePermissionIsolation(t *testing.T) {
 	installSessionTestServices(t, member, &sessionTestRole{allow: true}, conf)
 	s := NewSysLoginSession()
 
-	err := s.UpdateLoginMode(sessionTestCtx(7), &adminin.UpdateLoginModeInp{MultiLogin: true})
+	_, err := s.UpdateLoginMode(sessionTestCtx(7), &adminin.UpdateLoginModeInp{MultiLogin: true})
 	if err == nil || !strings.Contains(err.Error(), "只有超级管理员") {
 		t.Fatalf("non-super UpdateLoginMode err = %v, want super admin error", err)
 	}
@@ -178,12 +179,13 @@ func TestUpdateLoginModePermissionIsolation(t *testing.T) {
 	}
 
 	member.superIds[7] = true
-	err = s.UpdateLoginMode(sessionTestCtx(7), &adminin.UpdateLoginModeInp{MultiLogin: true})
-	if err != nil || !conf.called || !conf.multi {
-		t.Fatalf("super UpdateLoginMode err = %v, called = %v, multi = %v", err, conf.called, conf.multi)
+	conf.pending = true
+	pending, err := s.UpdateLoginMode(sessionTestCtx(7), &adminin.UpdateLoginModeInp{MultiLogin: true})
+	if err != nil || !conf.called || !conf.multi || !pending {
+		t.Fatalf("super UpdateLoginMode pending = %v, err = %v, called = %v, multi = %v", pending, err, conf.called, conf.multi)
 	}
 
-	err = s.UpdateLoginMode(sessionTestCtx(0), &adminin.UpdateLoginModeInp{MultiLogin: true})
+	_, err = s.UpdateLoginMode(sessionTestCtx(0), &adminin.UpdateLoginModeInp{MultiLogin: true})
 	if err == nil || !strings.Contains(err.Error(), "登录身份缺失") {
 		t.Fatalf("UpdateLoginMode without identity err = %v, want identity error", err)
 	}

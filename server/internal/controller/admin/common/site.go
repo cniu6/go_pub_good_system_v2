@@ -233,6 +233,7 @@ func (c *cSession) KickSession(ctx context.Context, req *common.LoginSessionKick
 
 // UpdateLoginMode 更新登录模式（仅超管）
 func (c *cSession) UpdateLoginMode(ctx context.Context, req *common.UpdateLoginModeReq) (res *common.UpdateLoginModeRes, err error) {
-	err = service.SysLoginSession().UpdateLoginMode(ctx, &req.UpdateLoginModeInp)
+	res = new(common.UpdateLoginModeRes)
+	res.RevocationPending, err = service.SysLoginSession().UpdateLoginMode(ctx, &req.UpdateLoginModeInp)
 	return
 }

@@ -28,6 +28,7 @@ type UpdateReq struct {
 }
 
 type UpdateRes struct {
+	RevocationPending bool `json:"revocationPending" dc:"登录模式已提交，旧会话撤销仍待补偿"`
 }
 
 // TypeSelectReq 数据类型选项

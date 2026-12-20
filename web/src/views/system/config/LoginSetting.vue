@@ -249,10 +249,14 @@
         const modeChanged =
           normalizeLoginMode(formValue.value.loginMultiLogin) !== originalMode.value;
         updateConfig({ group: group.value, list: formValue.value })
-          .then((_res) => {
+          .then((res) => {
             if (modeChanged) {
-              message.success('更新成功，登录模式已变更，所有账号需要重新登录');
-              // 旧令牌已被服务端撤销，不再调用 logout；直接清理本地态并回到登录页。
+              if (res?.revocationPending) {
+                message.warning('登录模式已保存，但旧会话撤销仍待服务端补偿；旧会话可能短暂有效，请稍后再核对登录设备');
+              } else {
+                message.success('更新成功，登录模式已变更，旧会话已撤销');
+              }
+              // 当前浏览器先清理本地态；服务端撤销结果由响应标记区分是否仍待补偿。
               storage.remove(ACCESS_TOKEN);
               storage.remove(CURRENT_USER);
               storage.remove(CURRENT_DICT);

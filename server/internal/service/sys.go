@@ -102,8 +102,8 @@ type (
 		GetLoadGenerate(ctx context.Context) (conf *model.GenerateConfig, err error)
 		// GetLoadToken 获取本地token配置
 		GetLoadToken(ctx context.Context) (conf *model.TokenConfig, err error)
-		// UpdateLoginMode 切换单端/多端登录
-		UpdateLoginMode(ctx context.Context, multiLogin bool) (err error)
+		// UpdateLoginMode 切换单端/多端登录；revocationPending 表示旧会话撤销仍待补偿
+		UpdateLoginMode(ctx context.Context, multiLogin bool) (revocationPending bool, err error)
 		// GetLoadLog 获取本地日志配置
 		GetLoadLog(ctx context.Context) (conf *model.LogConfig, err error)
 		// GetLoadServeLog 获取本地服务日志配置
@@ -112,8 +112,8 @@ type (
 		GetConfigByGroup(ctx context.Context, in *sysin.GetConfigInp) (res *sysin.GetConfigModel, err error)
 		// ConversionType 转换类型
 		ConversionType(ctx context.Context, models *entity.SysConfig) (value interface{}, err error)
-		// UpdateConfigByGroup 更新指定分组的配置
-		UpdateConfigByGroup(ctx context.Context, in *sysin.UpdateConfigInp) (err error)
+		// UpdateConfigByGroup 更新配置；revocationPending 表示旧会话撤销仍待补偿
+		UpdateConfigByGroup(ctx context.Context, in *sysin.UpdateConfigInp) (revocationPending bool, err error)
 		// ClusterSync 集群同步
 		ClusterSync(ctx context.Context, message *gredis.Message)
 	}
@@ -413,8 +413,8 @@ type (
 		Kick(ctx context.Context, in *adminin.KickSessionInp) (err error)
 		// KickConnection 撤销在线连接所属的登录会话
 		KickConnection(ctx context.Context, connectionID string) error
-		// UpdateLoginMode 切换单端/多端登录，仅超级管理员可用
-		UpdateLoginMode(ctx context.Context, in *adminin.UpdateLoginModeInp) (err error)
+		// UpdateLoginMode 切换单端/多端登录，仅超级管理员可用；返回旧会话撤销是否待补偿
+		UpdateLoginMode(ctx context.Context, in *adminin.UpdateLoginModeInp) (revocationPending bool, err error)
 	}
 	ISysTestCategory interface {
 		// Model 测试分类ORM模型

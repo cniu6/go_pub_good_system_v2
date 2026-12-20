@@ -29,7 +29,8 @@ func (c *cConfig) GetConfig(ctx context.Context, req *config.GetReq) (res *confi
 
 // UpdateConfig 更新指定分组的配置
 func (c *cConfig) UpdateConfig(ctx context.Context, req *config.UpdateReq) (res *config.UpdateRes, err error) {
-	err = service.SysConfig().UpdateConfigByGroup(ctx, &req.UpdateConfigInp)
+	res = new(config.UpdateRes)
+	res.RevocationPending, err = service.SysConfig().UpdateConfigByGroup(ctx, &req.UpdateConfigInp)
 	return
 }
 

@@ -513,29 +513,29 @@ func stageLoginModeRevoke(ctx context.Context, changed bool, target int) (epoch 
 	return epoch, nil
 }
 
-// publishLoginMode 仅在事务提交成功后发布新策略、撤销旧令牌并同步集群。
-// 返回撤销世代发布是否成功；失败时数据库已提交并保留待同步记录，
-// 调用方仍完成配置切换，后续由补偿任务重试发布，不把已提交的操作误报为失败。
+// publishLoginMode 仅在事务提交成功后发布新策略、补偿撤销旧令牌并同步集群。
+// 每次调用都尝试处理持久化的 pending，避免同模式重复保存时漏掉上次失败的撤销。
+// 失败时数据库已提交，调用方照常完成配置切换并返回待补偿标记。
 func (s *sSysConfig) publishLoginMode(ctx context.Context, cfg *model.TokenConfig, changed bool) (published bool) {
 	token.SetConfig(cfg)
 	published = true
+	if err := reconcileLoginModePending(ctx); err != nil {
+		published = false
+		g.Log().Warningf(ctx, "登录模式撤销待同步，等待下次补偿: %+v", err)
+	}
 	if changed {
-		if err := reconcileLoginModePending(ctx); err != nil {
-			published = false
-			g.Log().Warningf(ctx, "登录模式撤销待同步，等待下次补偿: %+v", err)
-		}
 		global.PublishClusterSync(ctx, consts.ClusterSyncSysconfig, nil)
 	}
 	return published
 }
 
 // UpdateLoginMode 专用接口：切换单端/多端登录，写入数据库并立即生效。
-func (s *sSysConfig) UpdateLoginMode(ctx context.Context, multiLogin bool) (err error) {
+func (s *sSysConfig) UpdateLoginMode(ctx context.Context, multiLogin bool) (revocationPending bool, err error) {
 	target := loginModeFromBool(multiLogin)
 	// 策略快照先构建，解析失败时不会写入数据库或撤销令牌。
 	cfg, err := tokenConfigForMode(ctx, target)
 	if err != nil {
-		return err
+		return false, err
 	}
 	var changed bool
 	err = dao.SysConfig.Transaction(ctx, func(ctx context.Context, _ gdb.TX) (err error) {
@@ -549,8 +549,8 @@ func (s *sSysConfig) UpdateLoginMode(ctx context.Context, multiLogin bool) (err 
 	if err != nil {
 		return
 	}
-	s.publishLoginMode(ctx, cfg, changed)
-	return nil
+	revocationPending = !s.publishLoginMode(ctx, cfg, changed)
+	return revocationPending, nil
 }
 
 // GetLoadLog 获取本地日志配置
@@ -618,18 +618,18 @@ func (s *sSysConfig) ConversionType(ctx context.Context, models *entity.SysConfi
 }
 
 // UpdateConfigByGroup 更新指定分组的配置
-func (s *sSysConfig) UpdateConfigByGroup(ctx context.Context, in *sysin.UpdateConfigInp) (err error) {
+func (s *sSysConfig) UpdateConfigByGroup(ctx context.Context, in *sysin.UpdateConfigInp) (revocationPending bool, err error) {
 	if in.Group == "" {
 		err = gerror.New("分组不能为空")
 		return
 	}
 	// 内部策略分组只能由登录模式安全链写入，禁止通用接口篡改。
 	if in.Group == loginPolicyGroup {
-		return gerror.New("配置分组不存在")
+		return false, gerror.New("配置分组不存在")
 	}
 	for k := range in.List {
 		if k == loginPolicyPendingKey || k == loginMultiLoginKey && in.Group != "login" {
-			return gerror.New("配置键不合法")
+			return false, gerror.New("配置键不合法")
 		}
 	}
 	var (
@@ -700,7 +700,7 @@ func (s *sSysConfig) UpdateConfigByGroup(ctx context.Context, in *sysin.UpdateCo
 
 	// 事务提交成功后才发布新策略；同模式重复保存不撤销令牌。
 	if hasLoginMode {
-		s.publishLoginMode(ctx, modeCfg, modeChanged)
+		revocationPending = !s.publishLoginMode(ctx, modeCfg, modeChanged)
 	} else {
 		global.PublishClusterSync(ctx, consts.ClusterSyncSysconfig, nil)
 	}

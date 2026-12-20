@@ -141,9 +141,10 @@ func TestLoginModeRollbackAndPendingCompensation(t *testing.T) {
 		t.Fatalf("rollback revoked a valid session: %v", err)
 	}
 
-	// 提交场景：pending 落库，reconcile 后旧令牌失效。
-	if err = s.UpdateLoginMode(adminCtx, false); err != nil {
-		t.Fatalf("UpdateLoginMode: %v", err)
+	// 提交场景：pending 落库并成功发布后，响应应明确表示没有待补偿撤销。
+	revocationPending, err := s.UpdateLoginMode(adminCtx, false)
+	if err != nil || revocationPending {
+		t.Fatalf("UpdateLoginMode: revocationPending=%v err=%v", revocationPending, err)
 	}
 	if _, err = token.PeekLoginUser(loginModeTestRequest(header)); err == nil {
 		t.Fatal("committed mode change did not revoke old token")
@@ -154,6 +155,29 @@ func TestLoginModeRollbackAndPendingCompensation(t *testing.T) {
 	}
 	if pending != nil {
 		t.Fatalf("pending row was not cleared after successful reconcile: %+v", pending)
+	}
+
+	// 复核场景：先遗留 durable pending，再重复保存相同模式；仍须执行补偿并报告真实状态。
+	header, _, err = token.Login(ctx, user)
+	if err != nil {
+		t.Fatalf("create session for pending retry: %v", err)
+	}
+	if err = dao.SysConfig.Transaction(ctx, func(txCtx context.Context, _ gdb.TX) error {
+		_, stageErr := stageLoginModeRevoke(txCtx, true, loginModeFromBool(false))
+		return stageErr
+	}); err != nil {
+		t.Fatalf("stage pending retry: %v", err)
+	}
+	revocationPending, err = s.UpdateLoginMode(adminCtx, false)
+	if err != nil || revocationPending {
+		t.Fatalf("same-mode retry: revocationPending=%v err=%v", revocationPending, err)
+	}
+	if _, err = token.PeekLoginUser(loginModeTestRequest(header)); err == nil {
+		t.Fatal("same-mode retry left the old session valid")
+	}
+	pending, err = readLoginModePending(ctx, false)
+	if err != nil || pending != nil {
+		t.Fatalf("same-mode retry left pending=%+v err=%v", pending, err)
 	}
 }
 

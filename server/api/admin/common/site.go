@@ -113,4 +113,6 @@ type UpdateLoginModeReq struct {
 	adminin.UpdateLoginModeInp
 }
 
-type UpdateLoginModeRes struct{}
+type UpdateLoginModeRes struct {
+	RevocationPending bool `json:"revocationPending" dc:"登录模式已提交，旧会话撤销仍待补偿"`
+}

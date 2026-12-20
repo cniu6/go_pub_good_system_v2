@@ -124,16 +124,16 @@ func (s *sSysLoginSession) KickConnection(ctx context.Context, connectionID stri
 }
 
 // UpdateLoginMode 切换登录模式，仅超级管理员可操作，配置写入仍由 SysConfig 负责。
-func (s *sSysLoginSession) UpdateLoginMode(ctx context.Context, in *adminin.UpdateLoginModeInp) (err error) {
+func (s *sSysLoginSession) UpdateLoginMode(ctx context.Context, in *adminin.UpdateLoginModeInp) (revocationPending bool, err error) {
 	operatorId := contexts.GetUserId(ctx)
 	if operatorId <= 0 {
-		return gerror.New("登录身份缺失，请重新登录")
+		return false, gerror.New("登录身份缺失，请重新登录")
 	}
 	if !service.AdminMember().VerifySuperId(ctx, operatorId) {
-		return gerror.New("只有超级管理员可以修改登录模式")
+		return false, gerror.New("只有超级管理员可以修改登录模式")
 	}
 	if in == nil {
-		return gerror.New("操作参数不能为空")
+		return false, gerror.New("操作参数不能为空")
 	}
 	return service.SysConfig().UpdateLoginMode(ctx, in.MultiLogin)
 }
