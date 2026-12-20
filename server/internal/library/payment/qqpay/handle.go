@@ -16,6 +16,7 @@ import (
 	"github.com/gogf/gf/v2/util/grand"
 	"hotgo/internal/consts"
 	"hotgo/internal/library/payment/notify"
+	"hotgo/internal/library/payment/payerr"
 	"hotgo/internal/model"
 	"hotgo/internal/model/entity"
 	"hotgo/internal/model/input/payin"
@@ -118,11 +119,11 @@ func (h *qqPay) NotifyBindings(data *payin.NotifyModel, pay *entity.PayLog) erro
 	return notify.CheckAmount(data.TotalAmount, data.ActualAmount, pay.PayAmount)
 }
 
-// CreateOrder 创建订单
+// CreateOrder 创建订单。金额换算与交易方式校验属于确定性本地失败；下单后的错误无法确定渠道是否收单。
 func (h *qqPay) CreateOrder(ctx context.Context, in payin.CreateOrderInp) (res *payin.CreateOrderModel, err error) {
 	totalFen, err := convert.YuanToFen(in.Pay.PayAmount)
 	if err != nil {
-		return nil, err
+		return nil, payerr.WrapLocal(err)
 	}
 	client := GetClient(h.config)
 
@@ -160,7 +161,7 @@ func (h *qqPay) CreateOrder(ctx context.Context, in payin.CreateOrderInp) (res *
 		res.OutTradeNo = in.Pay.OutTradeNo
 
 	default:
-		err = gerror.Newf("暂未支持的交易方式：%v", in.Pay.TradeType)
+		err = payerr.NewUnsupported(gerror.Newf("暂未支持的交易方式：%v", in.Pay.TradeType).Error())
 	}
 	return
 }

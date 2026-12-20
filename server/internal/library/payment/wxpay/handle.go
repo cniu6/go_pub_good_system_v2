@@ -17,6 +17,7 @@ import (
 	"github.com/gogf/gf/v2/os/gtime"
 	"hotgo/internal/consts"
 	"hotgo/internal/library/payment/notify"
+	"hotgo/internal/library/payment/payerr"
 	weOpen "hotgo/internal/library/wechat"
 	"hotgo/internal/model"
 	"hotgo/internal/model/entity"
@@ -178,11 +179,12 @@ func (h *wxPay) NotifyBindings(data *payin.NotifyModel, pay *entity.PayLog) erro
 	return notify.CheckAmount(data.TotalAmount, data.ActualAmount, pay.PayAmount)
 }
 
-// CreateOrder 创建订单
+// CreateOrder 创建订单。金额换算、交易方式校验、客户端配置与平台证书/JS-SDK 准备属于
+// 确定未向微信支付提交下单请求的失败；统一下单请求发出后的错误结果未知，不标记为本地失败。
 func (h *wxPay) CreateOrder(ctx context.Context, in payin.CreateOrderInp) (res *payin.CreateOrderModel, err error) {
 	totalFen, err := convert.YuanToFen(in.Pay.PayAmount)
 	if err != nil {
-		return nil, err
+		return nil, payerr.WrapLocal(err)
 	}
 	switch in.Pay.TradeType {
 	case consts.TradeTypeWxScan:
@@ -192,7 +194,7 @@ func (h *wxPay) CreateOrder(ctx context.Context, in payin.CreateOrderInp) (res *
 	case consts.TradeTypeWxH5:
 		return h.h5(ctx, in, totalFen)
 	default:
-		err = gerror.Newf("暂未支持的交易方式：%v", in.Pay.TradeType)
+		err = payerr.NewUnsupported(gerror.Newf("暂未支持的交易方式：%v", in.Pay.TradeType).Error())
 	}
 	return
 }
@@ -200,7 +202,8 @@ func (h *wxPay) CreateOrder(ctx context.Context, in payin.CreateOrderInp) (res *
 func GetClient(config *model.PayConfig) (client *wechat.ClientV3, err error) {
 	client, err = wechat.NewClientV3(config.WxPayMchId, config.WxPaySerialNo, config.WxPayAPIv3Key, config.WxPayPrivateKey)
 	if err != nil {
-		return
+		// 本地私钥/商户配置解析失败，此时尚未向微信网络发起任何请求。
+		return nil, payerr.WrapLocal(err)
 	}
 
 	if _, _, err = client.GetAndSelectNewestCertALL(); err != nil {
@@ -254,7 +257,8 @@ func getPublicKeyMap(client *wechat.ClientV3) (wxPublicKeyMap map[string]*rsa.Pu
 func (h *wxPay) scan(ctx context.Context, in payin.CreateOrderInp, totalFen int64) (res *payin.CreateOrderModel, err error) {
 	client, err := GetClient(h.config)
 	if err != nil {
-		return
+		// 客户端配置与平台证书准备失败时尚未调用统一下单接口，属于确定未向渠道下单。
+		return nil, payerr.WrapLocal(err)
 	}
 
 	bm := make(gopay.BodyMap)
@@ -290,7 +294,8 @@ func (h *wxPay) scan(ctx context.Context, in payin.CreateOrderInp, totalFen int6
 func (h *wxPay) h5(ctx context.Context, in payin.CreateOrderInp, totalFen int64) (res *payin.CreateOrderModel, err error) {
 	client, err := GetClient(h.config)
 	if err != nil {
-		return
+		// 客户端配置与平台证书准备失败时尚未调用统一下单接口，属于确定未向渠道下单。
+		return nil, payerr.WrapLocal(err)
 	}
 
 	// 初始化参数Map
@@ -335,12 +340,13 @@ func (h *wxPay) jsapi(ctx context.Context, in payin.CreateOrderInp, totalFen int
 	jsApi := new(payin.JSAPI)
 	jsApi.Config, err = weOpen.GetJsConfig(ctx, in.Pay.ReturnUrl)
 	if err != nil {
-		return
+		// 公众号 JS-SDK 配置获取失败发生在统一下单之前，尚未向微信支付提交订单。
+		return nil, payerr.WrapLocal(err)
 	}
 
 	client, err := GetClient(h.config)
 	if err != nil {
-		return
+		return nil, payerr.WrapLocal(err)
 	}
 
 	bm := make(gopay.BodyMap)

@@ -13,6 +13,7 @@ import (
 	"hotgo/internal/consts"
 	"hotgo/internal/dao"
 	"hotgo/internal/library/payment/alipay"
+	"hotgo/internal/library/payment/payerr"
 	"hotgo/internal/library/payment/qqpay"
 	"hotgo/internal/library/payment/wxpay"
 	"hotgo/internal/model/entity"
@@ -23,44 +24,22 @@ import (
 	"github.com/gogf/gf/v2/util/grand"
 )
 
-// LocalCreateFailure 表示在向渠道发出任何请求之前就能确认的本地错误。
-// 只有此类错误才允许业务草稿回到可编辑状态；渠道结果未知时绝不返回该标记。
-type LocalCreateFailure struct{ Err error }
+// LocalCreateFailure 与 UnsupportedPayRequest 复用 payerr 中的类型标记，
+// 渠道实现可在发起请求前返回这些标记，业务层只依据类型判断，绝不根据错误文本猜测。
+type LocalCreateFailure = payerr.Local
 
-func (e *LocalCreateFailure) Error() string {
-	if e == nil || e.Err == nil {
-		return "本地下单失败"
-	}
-	return e.Err.Error()
-}
-
-func (e *LocalCreateFailure) Unwrap() error {
-	if e == nil {
-		return nil
-	}
-	return e.Err
-}
-
-// UnsupportedPayRequest 表示支付方式或交易方式不受支持，属于本地确定性失败。
-type UnsupportedPayRequest struct{ Reason string }
-
-func (e *UnsupportedPayRequest) Error() string {
-	if e == nil {
-		return "不支持的支付请求"
-	}
-	return e.Reason
-}
+type UnsupportedPayRequest = payerr.Unsupported
 
 // IsLocalCreateFailure 只依据类型判断，不根据错误文本猜测渠道结果。
 func IsLocalCreateFailure(err error) bool {
 	if err == nil {
 		return false
 	}
-	var local *LocalCreateFailure
+	var local *payerr.Local
 	if errors.As(err, &local) {
 		return true
 	}
-	var unsupported *UnsupportedPayRequest
+	var unsupported *payerr.Unsupported
 	return errors.As(err, &unsupported)
 }
 

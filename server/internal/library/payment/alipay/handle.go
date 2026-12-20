@@ -15,6 +15,7 @@ import (
 	"github.com/gogf/gf/v2/util/gconv"
 	"hotgo/internal/consts"
 	"hotgo/internal/library/payment/notify"
+	"hotgo/internal/library/payment/payerr"
 	"hotgo/internal/model"
 	"hotgo/internal/model/entity"
 	"hotgo/internal/model/input/payin"
@@ -164,11 +165,12 @@ func (h *aliPay) NotifyBindings(data *payin.NotifyModel, pay *entity.PayLog) err
 	return notify.CheckAmount(data.TotalAmount, data.ActualAmount, pay.PayAmount)
 }
 
-// CreateOrder 创建订单
+// CreateOrder 创建订单。客户端初始化、金额校验和页面支付参数生成都在本地完成，
+// 此时尚未向支付宝发出下单请求，失败属于确定性本地失败，可选为 payerr.Local。
 func (h *aliPay) CreateOrder(ctx context.Context, in payin.CreateOrderInp) (res *payin.CreateOrderModel, err error) {
 	client, err := GetClient(h.config)
 	if err != nil {
-		return nil, err
+		return nil, payerr.WrapLocal(err)
 	}
 
 	// 设置回调地址
@@ -180,7 +182,7 @@ func (h *aliPay) CreateOrder(ctx context.Context, in payin.CreateOrderInp) (res 
 	case consts.TradeTypeAliWap:
 		return h.wap(ctx, in)
 	default:
-		err = gerror.Newf("暂未支持的交易方式：%v", in.Pay.TradeType)
+		err = payerr.NewUnsupported(gerror.Newf("暂未支持的交易方式：%v", in.Pay.TradeType).Error())
 	}
 	return
 }
@@ -208,7 +210,7 @@ func GetClient(config *model.PayConfig) (client *alipay.Client, err error) {
 func (h *aliPay) scan(ctx context.Context, in payin.CreateOrderInp) (res *payin.CreateOrderModel, err error) {
 	client, err := GetClient(h.config)
 	if err != nil {
-		return nil, err
+		return nil, payerr.WrapLocal(err)
 	}
 
 	// 设置回调地址
@@ -219,12 +221,13 @@ func (h *aliPay) scan(ctx context.Context, in payin.CreateOrderInp) (res *payin.
 		Set("out_trade_no", in.Pay.OutTradeNo).
 		Set("total_amount", in.Pay.PayAmount)
 
+	// TradePagePay 只在本地生成带签名的跳转地址，不发出下单请求，错误均为本地确定性失败。
 	payUrl, err := client.TradePagePay(ctx, bm)
 	if err != nil {
 		if bizErr, ok := alipay.IsBizError(err); ok {
-			return nil, bizErr
+			return nil, payerr.WrapLocal(bizErr)
 		}
-		return nil, err
+		return nil, payerr.WrapLocal(err)
 	}
 
 	res = new(payin.CreateOrderModel)
@@ -237,7 +240,7 @@ func (h *aliPay) scan(ctx context.Context, in payin.CreateOrderInp) (res *payin.
 func (h *aliPay) wap(ctx context.Context, in payin.CreateOrderInp) (res *payin.CreateOrderModel, err error) {
 	client, err := GetClient(h.config)
 	if err != nil {
-		return nil, err
+		return nil, payerr.WrapLocal(err)
 	}
 
 	// 设置回调地址
@@ -249,10 +252,10 @@ func (h *aliPay) wap(ctx context.Context, in payin.CreateOrderInp) (res *payin.C
 		Set("total_amount", in.Pay.PayAmount).
 		Set("product_code", "QUICK_WAP_WAY")
 
-	// 手机网站支付请求
+	// TradeWapPay 同样只在本地生成带签名的跳转地址，不发出下单请求。
 	payUrl, err := client.TradeWapPay(ctx, bm)
 	if err != nil {
-		return
+		return nil, payerr.WrapLocal(err)
 	}
 
 	res = new(payin.CreateOrderModel)
