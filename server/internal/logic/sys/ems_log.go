@@ -196,12 +196,13 @@ func (s *sSysEmsLog) Send(ctx context.Context, in *sysin.SendEmsInp) (err error)
 	}
 	in.Scope = scope
 
+	// 限制发送频率要读取该收件人和事件的最新历史记录，包括升级前的明文验证码记录；
+	// v2 摘要前缀只用于 VerifyCode 选择可核销记录，不能过滤掉历史发送时间。
 	var models *entity.SysEmsLog
 	cols := dao.SysEmsLog.Columns()
 	if err = dao.SysEmsLog.Ctx(ctx).
 		Where(cols.Event, in.Event).
 		Where(cols.Email, in.Email).
-		WhereLike(cols.Code, codeDigestPrefix+"%").
 		OrderDesc(cols.Id).
 		Scan(&models); err != nil {
 		err = gerror.Wrap(err, consts.ErrorORM)
@@ -438,6 +439,9 @@ func (s *sSysEmsLog) AllowSend(ctx context.Context, models *entity.SysEmsLog, ev
 
 	if models == nil {
 		return
+	}
+	if models.CreatedAt == nil {
+		return gerror.New("最近邮件发送记录缺少创建时间，无法安全检查发送间隔，请联系管理员核对")
 	}
 
 	if gtime.Now().Before(models.CreatedAt.Add(time.Second * time.Duration(config.MinInterval))) {

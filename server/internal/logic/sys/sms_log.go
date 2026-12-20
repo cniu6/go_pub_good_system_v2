@@ -185,11 +185,12 @@ func (s *sSysSmsLog) SendCode(ctx context.Context, in *sysin.SendCodeInp) (err e
 	}
 	in.Scope = scope
 
+	// 限制发送频率要读取该号码和事件的最新历史记录，包括升级前的明文验证码记录；
+	// v2 摘要前缀只用于 VerifyCode 选择可核销记录，不能过滤掉历史发送时间。
 	var models *entity.SysSmsLog
 	if err = dao.SysSmsLog.Ctx(ctx).
 		Where(dao.SysSmsLog.Columns().Event, in.Event).
 		Where(dao.SysSmsLog.Columns().Mobile, in.Mobile).
-		WhereLike(dao.SysSmsLog.Columns().Code, codeDigestPrefix+"%").
 		OrderDesc(dao.SysSmsLog.Columns().Id).
 		Scan(&models); err != nil {
 		err = gerror.Wrap(err, consts.ErrorORM)
@@ -309,6 +310,9 @@ func (s *sSysSmsLog) AllowSend(ctx context.Context, models *entity.SysSmsLog, ev
 
 	if models == nil {
 		return
+	}
+	if models.CreatedAt == nil {
+		return gerror.New("最近短信发送记录缺少创建时间，无法安全检查发送间隔，请联系管理员核对")
 	}
 
 	if gtime.Now().Before(models.CreatedAt.Add(time.Second * time.Duration(config.SmsMinInterval))) {
