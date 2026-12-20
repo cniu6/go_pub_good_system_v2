@@ -189,13 +189,28 @@ func applyApiRateLimitDefaults(config *model.ApiRateLimitConfig) {
 			{Key: "super", Name: "超管", Rate: admin.SuperAdmin.Rate, Burst: admin.SuperAdmin.Burst, SuperAdmin: true},
 		}
 	}
-	if config.Routes == nil {
-		for _, path := range []string{"/site/accountLogin", "/site/mobileLogin"} {
-			config.Routes = append(config.Routes, model.ApiRateLimitRouteConfig{
-				App: consts.AppAdmin, Method: "POST", Path: path, BucketGroup: "admin-login",
-				IP: model.ApiRateLimitBucket{Rate: 1.0 / 6, Burst: 10},
-			})
+	// 默认登录保护按路由键合并：只补入配置中缺失的默认登录规则，
+	// 已显式配置（包括 enabled:false 关闭或自定义额度）的同键规则保持不变。
+	configured := make(map[string]struct{}, len(config.Routes))
+	for _, rule := range config.Routes {
+		key, err := apiRateLimitRuleKey(rule.App, rule.Method, rule.Path)
+		if err != nil {
+			continue
 		}
+		configured[key] = struct{}{}
+	}
+	for _, path := range []string{"/site/accountLogin", "/site/mobileLogin"} {
+		key, err := apiRateLimitRuleKey(consts.AppAdmin, "POST", path)
+		if err != nil {
+			continue
+		}
+		if _, exists := configured[key]; exists {
+			continue
+		}
+		config.Routes = append(config.Routes, model.ApiRateLimitRouteConfig{
+			App: consts.AppAdmin, Method: "POST", Path: path, BucketGroup: "admin-login",
+			IP: model.ApiRateLimitBucket{Rate: 1.0 / 6, Burst: 10},
+		})
 	}
 }
 

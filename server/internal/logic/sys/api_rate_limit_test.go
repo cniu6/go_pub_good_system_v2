@@ -449,3 +449,41 @@ func TestRequestIPHTTPResponsesAndHandlerGuard(t *testing.T) {
 		})
 	}
 }
+
+func TestApiRateLimitDefaultLoginRoutesMergedWithExplicitRoutes(t *testing.T) {
+	// 追加任意自定义路由时，缺失的默认登录接口保护仍要注入。
+	explicitOnlyOther := &model.ApiRateLimitConfig{Routes: []model.ApiRateLimitRouteConfig{{
+		App: consts.AppApi, Method: http.MethodGet, Path: "/health",
+		IP: model.ApiRateLimitBucket{Rate: 2, Burst: 4},
+	}}}
+	applyApiRateLimitDefaults(explicitOnlyOther)
+	runtime := newApiRateLimitRuntime(explicitOnlyOther)
+	for _, path := range []string{"/site/accountLogin", "/site/mobileLogin"} {
+		rule, bucket, found := apiRateLimitIPBucket(runtime, consts.AppAdmin, http.MethodPost, path)
+		if !found || rule.BucketGroup != "admin-login" || bucket.Rate != 1.0/6 || bucket.Burst != 10 {
+			t.Fatalf("missing default login rule %s: rule=%+v bucket=%+v found=%v", path, rule, bucket, found)
+		}
+	}
+	if _, bucket, found := apiRateLimitIPBucket(runtime, consts.AppApi, http.MethodGet, "/health"); !found || bucket.Rate != 2 || bucket.Burst != 4 {
+		t.Fatalf("explicit health rule changed: bucket=%+v found=%v", bucket, found)
+	}
+
+	// 显式自定义登录规则按用户值保留，不再被默认规则覆盖。
+	disabled := false
+	explicitLogin := &model.ApiRateLimitConfig{Routes: []model.ApiRateLimitRouteConfig{
+		{App: consts.AppAdmin, Method: http.MethodPost, Path: "/site/accountLogin", BucketGroup: "custom-login", IP: model.ApiRateLimitBucket{Rate: 1, Burst: 3}},
+		{App: consts.AppAdmin, Method: http.MethodPost, Path: "/site/mobileLogin", Enabled: &disabled, BucketGroup: "admin-login", IP: model.ApiRateLimitBucket{Rate: 1.0 / 6, Burst: 10}},
+	}}
+	applyApiRateLimitDefaults(explicitLogin)
+	runtime = newApiRateLimitRuntime(explicitLogin)
+	rule, bucket, found := apiRateLimitIPBucket(runtime, consts.AppAdmin, http.MethodPost, "/site/accountLogin")
+	if !found || rule.BucketGroup != "custom-login" || bucket.Rate != 1 || bucket.Burst != 3 {
+		t.Fatalf("explicit login rule overwritten: rule=%+v bucket=%+v found=%v", rule, bucket, found)
+	}
+	if _, _, found := apiRateLimitIPBucket(runtime, consts.AppAdmin, http.MethodPost, "/site/mobileLogin"); found {
+		t.Fatal("explicit disabled login rule was re-enabled by defaults")
+	}
+	if len(explicitLogin.Routes) != 2 {
+		t.Fatalf("routes appended for explicitly configured keys: %+v", explicitLogin.Routes)
+	}
+}
