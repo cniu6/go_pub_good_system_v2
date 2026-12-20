@@ -50,11 +50,14 @@
 
 2026-12-16 全量回归：`go build ./...`、`go vet ./...`、`go test -count=1 ./...` 全部通过；前端 21 项单测与 `vite build` 通过。上表“未验证”的边界（真实厂商账号、浏览器交互、Docker 构建、真实 broker、生产 Redis 故障注入）仍未验证，不作通过处理，详见 `docs/plans/2026-12-16-remaining-fixes.md` 的验收记录。
 
-## 待单独设计（不纳入本次代码变更）
+## 后续补完记录（2026-12-16 续）
 
-- 支付：已支付但业务拒绝入账的管理端可见性和对账告警；区分确定性本地出单失败与网络结果未知。
-- 队列：Redis 延迟失败回落、RabbitMQ 无限 Nack、RocketMQ 整批重投和连接池关闭的语义。
-- 登录模式：缓存世代在数据库事务回滚后的补偿流程。
-- 锁生命周期：Unlock 失败、重复关闭和复用语义。
-- WebSocket 每条消息校验令牌的缓存负载与瞬时故障区分。
-- 限速 `rateLimit.routes` 显式配置覆盖默认规则是否合并，需要按配置契约确认。
+原“待单独设计”项已按离线可验证方式落实：
+
+- 支付：`payment/payerr` 叶子包标记确定未向渠道提交下单请求的本地失败（支付宝客户端/签名链接参数、微信金额换算/证书与 JS-SDK 准备、QQ 金额换算、不支持的交易方式）；统一下单之后的错误仍保留商户单号待核对。充值订单列表返回服务端计算的 `reconcilePending`，充值日志页提示与补跑按钮以该标记为准；新增只读 `AdminOrder.ReconcilePending` 与默认停用的 `pay_reconcile_alert` 定时任务（三方言升级脚本与种子）。
+- 队列：Redis 失败回落即时队列的消息在 `ExecuteAt` 到期前不再立即消费，先重写延迟索引，失败则有界退避（1 秒）且消息不丢；RocketMQ 停机等待有界（15 秒）；RabbitMQ 已有发布确认+重试上限+死信并保持。
+- 登录模式：`InitConfig` 注册每 30 秒的 pending 补偿任务；`publishLoginMode` 返回发布结果，失败由补偿任务重试。
+- 锁生命周期、WebSocket 校验负载与瞬时故障区分：已有 `lifecycle_test.go` 覆盖解锁失败/重复释放/超时/复用；WebSocket 令牌校验改为一次批量读取（`cache.GetMany` + Redis MGET 适配器），区分 `tokenInvalid`（踢出）与 `tokenUnavailable`（暂停处理并退避，缓存恢复后继续），中间件对存储故障返回可重试的 `CodeServerBusy`。
+- 限速：`rateLimit.routes` 按路由键合并默认登录规则，显式配置（含关闭）优先。
+
+实库补充验证（2026-12-16 续）：在 WSL 一次性临时实例（MariaDB / PostgreSQL 18 / SQLite）上验证了三方言全新安装种子、`pay_reconcile_alert_*.sql` 升级脚本幂等与存量补插、PG 序列不与显式 id 冲突，以及 `ReconcilePending` 等价查询在四类样例订单中只命中"待付款 + 已验签已支付"。验证脚本保留在 `server/tools/dbverify/verify.sh`，可复跑；不触碰业务库。
