@@ -44,6 +44,9 @@ type RocketManager struct {
 
 var rocketManager = &RocketManager{}
 
+// rocketShutdownWait 关机时等待在途消费任务完成的最长时间，避免业务阻塞进程退出。
+var rocketShutdownWait = 15 * time.Second
+
 func init() {
 	setRocketCloseEvent()
 }
@@ -70,9 +73,17 @@ func setRocketCloseEvent() {
 			}
 		}
 
+		// 关闭时等待正在消费的消息完成，但有界等待：业务卡死不能阻塞进程退出。
+		deadline := time.NewTimer(rocketShutdownWait)
+		defer deadline.Stop()
 		for rocketManager.goPool != nil && rocketManager.goPool.Size() != 0 {
-			g.Log().Debugf(ctx, "waiting for eocketmq consumer to complete execution[%v][%v]...", rocketManager.goPool.Size(), rocketManager.goPool.Jobs())
-			time.Sleep(time.Second)
+			g.Log().Debugf(ctx, "waiting for rocketmq consumer to complete execution[%v][%v]...", rocketManager.goPool.Size(), rocketManager.goPool.Jobs())
+			select {
+			case <-deadline.C:
+				Logger().Warningf(ctx, "rocketmq consumer still running after %v, stop waiting", rocketShutdownWait)
+				return
+			case <-time.After(time.Second):
+			}
 		}
 	})
 }

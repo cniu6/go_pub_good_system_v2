@@ -22,6 +22,7 @@ type fakeRedis struct {
 	zsets    map[string]map[string]float64
 	ttl      map[string]time.Time
 	failRPOP map[string]bool
+	failZAdd bool
 }
 
 func newFakeRedis() *fakeRedis {
@@ -146,6 +147,9 @@ func parseScore(v any) float64 {
 func (f *fakeRedis) ZAdd(_ context.Context, key string, _ *gredis.ZAddOption, member gredis.ZAddMember, _ ...gredis.ZAddMember) (*gvar.Var, error) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
+	if f.failZAdd {
+		return nil, fmt.Errorf("simulated ZAdd failure")
+	}
 	f.purge(key)
 	if f.zsets[key] == nil {
 		f.zsets[key] = make(map[string]float64)
@@ -393,5 +397,75 @@ func TestRedisRetryBackoffCapped(t *testing.T) {
 	got := backoff(defaultDiskRetryBase, 100)
 	if got > 5*time.Minute {
 		t.Fatalf("backoff %v exceeds cap", got)
+	}
+}
+
+// TestRedisFallbackDelayedMessageIsNotConsumedBeforeDue 延迟写入失败回落到即时队列的消息，
+// 在退避到期前不能被立即处理，且应被重新放回延迟索引。
+func TestRedisFallbackDelayedMessageIsNotConsumedBeforeDue(t *testing.T) {
+	f := injectFakeRedis(t)
+	mq := RegisterRedisMq(RedisOption{Timeout: 0}, "fallback-group")
+	queueKey := mq.genKey("fallback-group", "topic-h")
+	indexKey := mq.genKey("fallback-group", "delay:topic-h")
+
+	// 回落消息带未来 ExecuteAt，直接进入即时队列尾部。
+	msg := MqMsg{Topic: "topic-h", MsgId: "fallback-id", Body: []byte("x"), Retry: 1, ExecuteAt: time.Now().Add(time.Minute)}
+	if err := mq.pushRaw(context.Background(), queueKey, msg); err != nil {
+		t.Fatal(err)
+	}
+
+	consumed := make(chan MqMsg, 1)
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	go mq.loopInstant(ctx, queueKey, "topic-h", func(m MqMsg) error {
+		consumed <- m
+		return nil
+	})
+
+	// 等待循环处理一次后，即时队列应为空，消息应回到延迟索引而不是被消费。
+	deadline := time.Now().Add(2 * time.Second)
+	for time.Now().Before(deadline) {
+		if f.listLen(queueKey) == 0 {
+			break
+		}
+		time.Sleep(20 * time.Millisecond)
+	}
+	select {
+	case m := <-consumed:
+		t.Fatalf("future retry message consumed before due: %+v", m)
+	case <-time.After(200 * time.Millisecond):
+	}
+	f.mu.Lock()
+	zsetSize := len(f.zsets[indexKey])
+	f.mu.Unlock()
+	if zsetSize != 1 {
+		t.Fatalf("fallback message not restored to delay index: zsets=%d", zsetSize)
+	}
+}
+
+// TestRedisFallbackStaysBoundedWhenDelayWriteFails 延迟索引仍不可写时，回落消息不会高速空转，
+// 且消息不会丢失。
+func TestRedisFallbackStaysBoundedWhenDelayWriteFails(t *testing.T) {
+	f := injectFakeRedis(t)
+	f.failZAdd = true
+	mq := RegisterRedisMq(RedisOption{Timeout: 0}, "fallback-bounded")
+	queueKey := mq.genKey("fallback-bounded", "topic-i")
+	msg := MqMsg{Topic: "topic-i", MsgId: "bounded-id", Body: []byte("x"), ExecuteAt: time.Now().Add(time.Hour)}
+	if err := mq.pushRaw(context.Background(), queueKey, msg); err != nil {
+		t.Fatal(err)
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 1300*time.Millisecond)
+	defer cancel()
+	calls := 0
+	go mq.loopInstant(ctx, queueKey, "topic-i", func(m MqMsg) error {
+		calls++
+		return nil
+	})
+	<-ctx.Done()
+	if calls != 0 {
+		t.Fatalf("future message consumed %d times while delay write failing", calls)
+	}
+	if f.listLen(queueKey) != 1 {
+		t.Fatalf("message lost during delay failure: queue len=%d", f.listLen(queueKey))
 	}
 }

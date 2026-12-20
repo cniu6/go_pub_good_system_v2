@@ -26,6 +26,8 @@ const (
 	redisRetryPollInterval = time.Second
 	// 延迟索引的额外保留时间：索引必须比桶内消息活得更久，否则消息会永远留在孤立的桶里。
 	redisDelayIndexGrace = 24 * time.Hour
+	// Redis 延迟写入失败回落即时队列后的最小等待，防止确定性失败高速空转。
+	redisUnavailableBackoff = time.Second
 	// redis 重试次数与磁盘队列保持一致。
 	redisMaxRetry = defaultDiskRetry
 )
@@ -212,6 +214,21 @@ func (r *RedisMq) loopInstant(ctx context.Context, key, topic string, receiveDo 
 			if ctx.Err() != nil {
 				return
 			}
+			// 退避未到期的消息（例如延迟写入失败后回落到即时队列的重试消息）不能立即处理，
+			// 放回延迟索引；延迟写入仍失败时短暂等待后再投，避免空转。
+			if !mqMsg.ExecuteAt.IsZero() && mqMsg.ExecuteAt.After(time.Now()) {
+				if err := r.sendDelayRaw(ctx, mqMsg, time.Until(mqMsg.ExecuteAt)); err != nil {
+					Logger().Warningf(ctx, "redis mq re-delay message err:%+v msgId:%v", err, mqMsg.MsgId)
+					// 先把消息放回队列再等待，消息始终留在 Redis 中，进程退出也不会丢失。
+					if pushErr := r.pushRaw(context.Background(), key, mqMsg); pushErr != nil {
+						Logger().Warningf(ctx, "redis mq requeue delayed message err:%+v msgId:%v", pushErr, mqMsg.MsgId)
+					}
+					if !sleepQueue(ctx, redisUnavailableBackoff) {
+						return
+					}
+				}
+				continue
+			}
 			if err := safeReceiveDo(receiveDo, mqMsg); err != nil {
 				Logger().Warningf(ctx, "redis mq consumer message fail topic:%v, msgId:%v, err:%+v", mqMsg.Topic, mqMsg.MsgId, err)
 				r.handleFailure(ctx, key, mqMsg, err)
@@ -301,8 +318,11 @@ func (r *RedisMq) handleFailure(ctx context.Context, queueKey string, mqMsg MqMs
 	// 用原 MsgId 生成新的延迟桶，保证重试链路可追溯。
 	if err := r.sendDelayRaw(writeCtx, mqMsg, backoff); err != nil {
 		Logger().Warningf(ctx, "redis mq retry delay err:%+v msgId:%v", err, mqMsg.MsgId)
-		// 延迟写入失败时直接放回即时队列尾部，不丢消息。
-		_ = r.pushRaw(writeCtx, queueKey, mqMsg)
+		// 延迟写入失败时直接放回即时队列尾部；消费循环看到未来的 ExecuteAt 会再次尝试延迟，
+		// 不在退避期内立即消费。
+		if pushErr := r.pushRaw(writeCtx, queueKey, mqMsg); pushErr != nil {
+			Logger().Warningf(ctx, "redis mq retry fallback err:%+v msgId:%v", pushErr, mqMsg.MsgId)
+		}
 	}
 }
 
@@ -461,4 +481,16 @@ func SetRedisClientForTest(client redisClient) func() {
 		redisClientFn = func() redisClient { return client }
 	}
 	return func() { redisClientFn = previous }
+}
+
+// sleepQueue 等待指定时间或消费退出；返回 false 表示收到退出信号。
+func sleepQueue(ctx context.Context, d time.Duration) bool {
+	timer := time.NewTimer(d)
+	defer timer.Stop()
+	select {
+	case <-ctx.Done():
+		return false
+	case <-timer.C:
+		return true
+	}
 }
