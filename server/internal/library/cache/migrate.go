@@ -190,7 +190,7 @@ func sourceSnapshot(ctx context.Context, adapter gcache.Adapter, mode string) ([
 			return nil, report, fmt.Errorf("扫描 redis 缓存失败: %w", err)
 		}
 		report.Scanned = len(keys)
-		_, atomicRedis := adapter.(*gcache.AdapterRedis)
+		atomicRedis := IsRedisAdapter(adapter)
 		for _, key := range keys {
 			if atomicRedis {
 				value, expireAt, exists, err := readRedisSnapshot(ctx, key)
@@ -277,7 +277,7 @@ func buildAdapter(ctx context.Context, name string) (gcache.Adapter, string, err
 		if err := pingRedis(ctx); err != nil {
 			return nil, "", fmt.Errorf("redis 不可用: %w", err)
 		}
-		return gcache.NewAdapterRedis(g.Redis()), "redis", nil
+		return newRedisBatchAdapter(g.Redis()), "redis", nil
 	case "sql":
 		if !hasDatabaseConfig(ctx) {
 			return nil, "", fmt.Errorf("sql 缓存需要配置 database.default.link")
@@ -543,7 +543,7 @@ func setWithAbsoluteExpiry(ctx context.Context, adapter gcache.Adapter, key stri
 	}); ok {
 		return typed.SetWithExpire(ctx, key, value, expireAt)
 	}
-	if _, redis := adapter.(*gcache.AdapterRedis); redis {
+	if IsRedisAdapter(adapter) {
 		// SQL/file 的 UseNumber 解码会产生 json.Number，Redis 客户端不支持直接写入该类型。
 		// 保留十进制原文，不能转 float64 丢失大整数精度。
 		if number, ok := value.(json.Number); ok {

@@ -19,6 +19,11 @@ func Take(ctx context.Context, key string) (*gvar.Var, error) {
 if value then redis.call('DEL', KEYS[1]) end
 return value`
 		return g.Redis().GroupScript().Eval(ctx, takeScript, 1, []string{key}, nil)
+	case *RedisBatchAdapter:
+		const takeScript = `local value = redis.call('GET', KEYS[1])
+if value then redis.call('DEL', KEYS[1]) end
+return value`
+		return adapter.client.GroupScript().Eval(ctx, takeScript, 1, []string{key}, nil)
 	case *sqlcache.Adapter:
 		return adapter.Take(ctx, key)
 	case *gcache.AdapterMemory, *file.AdapterFile:

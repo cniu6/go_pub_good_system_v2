@@ -213,7 +213,7 @@ func newRedisAdapterSafe() (adapter gcache.Adapter) {
 			adapter = nil
 		}
 	}()
-	return gcache.NewAdapterRedis(g.Redis())
+	return newRedisBatchAdapter(g.Redis())
 }
 
 // pingRedis 验证 Redis 是否可用
