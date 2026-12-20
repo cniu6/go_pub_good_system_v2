@@ -202,7 +202,14 @@ func TestPublishReleasePreservesRuntimeData(t *testing.T) {
 	if err := os.WriteFile(sentinel, []byte("keep"), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	if err := publishRelease(staging, configPath, output); err != nil {
+	template := filepath.Join(base, "template")
+	if err := os.MkdirAll(filepath.Join(template, "storage", "data"), dirPerm); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(template, "storage", "data", "hotgo.sql"), []byte("seed"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := publishRelease(staging, configPath, template, output); err != nil {
 		t.Fatal(err)
 	}
 	if data, err := os.ReadFile(filepath.Join(output, "hotgo")); err != nil || string(data) != "new-binary" {
@@ -220,6 +227,62 @@ func TestPublishReleasePreservesRuntimeData(t *testing.T) {
 	}
 	if runtime.GOOS != "windows" && info.Mode().Perm()&0o111 == 0 {
 		t.Fatal("binary not executable")
+	}
+}
+
+func TestPublishReleaseRefreshesStorageData(t *testing.T) {
+	base := t.TempDir()
+	staging := filepath.Join(base, "staging")
+	output := filepath.Join(base, "release")
+	template := filepath.Join(base, "template")
+	if err := os.MkdirAll(staging, dirPerm); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(staging, "hotgo"), []byte("bin"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	configPath := filepath.Join(staging, "config.yaml")
+	if err := os.WriteFile(configPath, []byte("system:\n  mode: product\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	// 模板：新种子 + 新升级脚本（含子目录）。
+	for rel, content := range map[string]string{
+		filepath.Join("storage", "data", "hotgo.sql"):                    "new-seed",
+		filepath.Join("storage", "data", "upgrade", "pay_reconcile.sql"): "upgrade-script",
+		filepath.Join("storage", "data", "sqlite", "data.sql"):           "sqlite-seed",
+	} {
+		p := filepath.Join(template, rel)
+		if err := os.MkdirAll(filepath.Dir(p), dirPerm); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(p, []byte(content), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	// 旧发布目录：陈旧种子 + 用户自留文件。
+	oldData := filepath.Join(output, "config", "storage", "data")
+	if err := os.MkdirAll(oldData, dirPerm); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(oldData, "hotgo.sql"), []byte("stale-seed"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(oldData, "user-note.txt"), []byte("mine"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := publishRelease(staging, configPath, template, output); err != nil {
+		t.Fatal(err)
+	}
+	for rel, want := range map[string]string{
+		filepath.Join("hotgo.sql"):                    "new-seed",
+		filepath.Join("upgrade", "pay_reconcile.sql"): "upgrade-script",
+		filepath.Join("sqlite", "data.sql"):           "sqlite-seed",
+		filepath.Join("user-note.txt"):                "mine",
+	} {
+		data, err := os.ReadFile(filepath.Join(oldData, rel))
+		if err != nil || string(data) != want {
+			t.Fatalf("storage/data/%s = %q, want %q (err=%v)", rel, data, want, err)
+		}
 	}
 }
 

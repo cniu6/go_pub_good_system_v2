@@ -96,7 +96,7 @@ func run(args []string) error {
 		return err
 	}
 
-	return publishRelease(staging, configPath, opts.output)
+	return publishRelease(staging, configPath, opts.configTemplate, opts.output)
 }
 
 func parseArgs(args []string) (options, error) {
@@ -510,7 +510,7 @@ func ensureOutputDir(output string) error {
 // publishRelease replaces config and binary together. Config is written first
 // with a rollback copy; if the binary swap fails, the old config is restored.
 // Runtime data (certs, cache, diskqueue, uploads, logs) is never deleted.
-func publishRelease(staging, configPath, output string) error {
+func publishRelease(staging, configPath, configTemplate, output string) error {
 	out := absPath(output)
 	configDir := filepath.Join(out, "config")
 	if err := os.MkdirAll(configDir, dirPerm); err != nil {
@@ -586,7 +586,38 @@ func publishRelease(staging, configPath, output string) error {
 			return err
 		}
 	}
+
+	// 数据库初始化种子与存量升级脚本属于发布产物而非运行数据：
+	// 每次发布都刷新，否则旧 build/config/storage/data 会让新装库缺表缺配置。
+	if err := refreshStorageData(filepath.Join(absPath(configTemplate), "storage", "data"), filepath.Join(configDir, "storage", "data")); err != nil {
+		return fmt.Errorf("刷新数据库种子与升级脚本失败: %w", err)
+	}
 	return nil
+}
+
+// refreshStorageData 将模板中的 storage/data 整目录镜像到发布目录（只增改、不删除多余文件）。
+func refreshStorageData(src, dst string) error {
+	info, err := os.Stat(src)
+	if err != nil {
+		return err
+	}
+	if !info.IsDir() {
+		return fmt.Errorf("模板缺少数据库种子目录：%s", src)
+	}
+	return filepath.WalkDir(src, func(path string, d os.DirEntry, err error) error {
+		if err != nil {
+			return err
+		}
+		rel, err := filepath.Rel(src, path)
+		if err != nil {
+			return err
+		}
+		target := filepath.Join(dst, rel)
+		if d.IsDir() {
+			return os.MkdirAll(target, dirPerm)
+		}
+		return copyFile(path, target)
+	})
 }
 
 func mustRead(path string) []byte {
