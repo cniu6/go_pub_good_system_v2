@@ -30,9 +30,9 @@ func (s *sMiddleware) AdminAuth(r *ghttp.Request) {
 		return
 	}
 
-	// 将用户信息传递到上下文中
+	// 将用户信息传递到上下文中；会话缓存暂不可用时返回可重试错误，不能把用户当成已退出登录。
 	if err := s.DeliverUserContext(r); err != nil {
-		response.JsonExit(r, gcode.CodeNotAuthorized.Code(), err.Error())
+		response.JsonExit(r, authFailureCode(err), err.Error())
 		return
 	}
 

@@ -16,6 +16,7 @@ import (
 	"sync"
 
 	"github.com/gogf/gf/v2/crypto/gmd5"
+	"github.com/gogf/gf/v2/errors/gcode"
 	"github.com/gogf/gf/v2/errors/gerror"
 	"github.com/gogf/gf/v2/frame/g"
 	"github.com/gogf/gf/v2/net/ghttp"
@@ -72,6 +73,8 @@ var (
 	config     *model.TokenConfig
 	configMu   sync.RWMutex
 	errorLogin = gerror.New("登录身份已失效，请重新登录！")
+	// errorUnavailable 表示缓存/会话存储暂时不可用，调用方据此返回可重试错误而不是把连接全部登出。
+	errorUnavailable = gerror.NewCode(gcode.CodeServerBusy, "登录校验服务暂时不可用，请稍后重试")
 	// 固定数量分片锁，避免为每个登录用户永久保留一把锁。
 	refreshLocks [256]sync.Mutex
 )
@@ -575,25 +578,32 @@ func parseLoginUser(r *ghttp.Request) (claims *Claims, tk *Token, tokenKey strin
 		return
 	}
 
-	// 认证key
+	return parseCachedCredentials(ctx, claims, header)
+}
+
+// parseCachedCredentials 一次批量读取令牌、撤销墓碑、用户世代与全局世代，校验缓存侧状态。
+func parseCachedCredentials(ctx context.Context, claims *Claims, header string) (resultClaims *Claims, tk *Token, tokenKey string, err error) {
 	authKey := GetAuthKey(header)
 	tokenKey = GetTokenKey(claims.App, authKey)
+	revokedKey := GetRevokedKey(claims.App, authKey)
+	userEpochKey := GetEpochKey(claims.App, claims.Id)
+	globalEpochKey := GetGlobalEpochKey(claims.App)
 
-	// 检查token是否存在
-	if revoked, revokeErr := isRevoked(ctx, claims.App, authKey); revokeErr != nil || revoked {
-		if revokeErr != nil {
-			g.Log().Warningf(ctx, "检查令牌撤销状态失败 err:%+v", revokeErr)
-		}
-		err = errorLogin
-		return
-	}
-	tkVal, err := cache.Instance().Get(ctx, tokenKey)
-	if err != nil {
-		g.Log().Debugf(ctx, "get tokenKey err:%+v", err)
-		err = errorLogin
+	// 一次批量读取令牌、撤销墓碑、用户世代与全局世代，减少每条请求的缓存往返；
+	// 读取失败属于基础设施暂不可用，返回可重试错误而不是把用户当作已退出登录。
+	values, readErr := cache.GetMany(ctx, []string{revokedKey, tokenKey, userEpochKey, globalEpochKey})
+	if readErr != nil {
+		g.Log().Warningf(ctx, "读取令牌校验数据失败 err:%+v", readErr)
+		err = errorUnavailable
 		return
 	}
 
+	// 检查是否已撤销
+	if revoked := values[revokedKey]; revoked != nil && !revoked.IsNil() && !revoked.IsEmpty() {
+		err = errorLogin
+		return
+	}
+	tkVal := values[tokenKey]
 	if tkVal == nil || tkVal.IsNil() || tkVal.IsEmpty() {
 		g.Log().Debug(ctx, "token isEmpty")
 		err = errorLogin
@@ -624,27 +634,52 @@ func parseLoginUser(r *ghttp.Request) (claims *Claims, tk *Token, tokenKey strin
 	}
 
 	// 登录世代不符说明该用户改过密码或被禁用，令牌立即失效
-	epoch, epochErr := currentEpoch(ctx, claims.App, claims.Id)
-	if epochErr != nil {
-		g.Log().Warningf(ctx, "读取登录世代失败 err:%+v", epochErr)
-		err = errorLogin
-		return
+	epoch := ""
+	if value := values[userEpochKey]; value != nil && !value.IsNil() {
+		epoch = value.String()
 	}
 	if tk.Epoch != epoch {
 		g.Log().Debugf(ctx, "token epoch mismatch, want:%v got:%v", epoch, tk.Epoch)
 		err = errorLogin
 		return
 	}
-	globalEpoch, globalErr := currentGlobalEpoch(ctx, claims.App)
-	if globalErr != nil || tk.GlobalEpoch != globalEpoch {
-		g.Log().Debugf(ctx, "token global epoch mismatch, want:%v got:%v err:%+v", globalEpoch, tk.GlobalEpoch, globalErr)
+	globalEpoch := ""
+	if value := values[globalEpochKey]; value != nil && !value.IsNil() {
+		globalEpoch = value.String()
+	}
+	if tk.GlobalEpoch != globalEpoch {
+		g.Log().Debugf(ctx, "token global epoch mismatch, want:%v got:%v", globalEpoch, tk.GlobalEpoch)
 		err = errorLogin
 		return
 	}
 
 	// 单端/多端语义均由用户 epoch + 全局 epoch 保证，不再依赖单实例 bindKey，
 	// 从而避免两个实例并发登录时互相覆盖 bindKey 导致新令牌被误拒。
+	resultClaims = claims
 	return
+}
+
+// ValidateRawCredentials 仅校验原始令牌当前是否有效（不续期、不依赖 HTTP 请求），
+// 供 WebSocket 等高频调用方在批量读取后复用同一套世代与撤销判断。
+func ValidateRawCredentials(ctx context.Context, header string, user *model.Identity) error {
+	if header == "" || user == nil || user.App == "" || user.Id <= 0 {
+		return errorLogin
+	}
+	var validateErr error
+	_, _, _, validateErr = parseRawCredentials(ctx, user.App, user.Id, header)
+	return validateErr
+}
+
+// parseRawCredentials 与 parseLoginUser 使用同一批批量读取与判定规则，供非 HTTP 场景调用。
+func parseRawCredentials(ctx context.Context, app string, userId int64, header string) (claims *Claims, tk *Token, tokenKey string, err error) {
+	claims, err = parseToken(ctx, header)
+	if err != nil {
+		return nil, nil, "", errorLogin
+	}
+	if claims.App != app || claims.Id != userId {
+		return nil, nil, "", errorLogin
+	}
+	return parseCachedCredentials(ctx, claims, header)
 }
 
 // parseToken 解析jwt令牌
@@ -957,4 +992,12 @@ func KickSession(ctx context.Context, app string, userId int64, sessionId, curre
 		_, err = cache.Instance().Remove(ctx, GetBindKey(app, userId))
 	}
 	return err
+}
+
+// ErrSessionUnavailable 表示登录校验存储暂时不可用（可重试）；调用方据此区别于凭据失效。
+var ErrSessionUnavailable = errorUnavailable
+
+// IsUnavailable 判断错误是否表示登录校验存储暂时不可用（可重试），而不是凭据失效。
+func IsUnavailable(err error) bool {
+	return err != nil && gerror.Is(err, errorUnavailable)
 }

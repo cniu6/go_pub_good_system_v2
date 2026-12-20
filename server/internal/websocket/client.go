@@ -7,7 +7,6 @@ package websocket
 
 import (
 	"context"
-	"net/http"
 	"sync"
 	"time"
 
@@ -131,34 +130,43 @@ func (c *Client) isClosed() bool {
 	}
 }
 
-// tokenValid 校验建连令牌是否仍然有效，不续期。
-// 缓存读取、令牌撤销、世代不匹配等任何异常都按失效处理（fail closed）。
-func (c *Client) tokenValid() bool {
+// tokenState 区分凭据无效与会话存储暂不可用：前者需要终止踢出，后者不能把在线连接全部误踢。
+type tokenState int
+
+const (
+	tokenValid tokenState = iota
+	tokenInvalid
+	tokenUnavailable
+)
+
+// tokenUnavailableBackoff 会话存储暂不可用时的重试间隔；不处理消息也不终止连接。
+const tokenUnavailableBackoff = 500 * time.Millisecond
+
+// tokenStatus 校验建连令牌是否仍然有效，不续期。
+// 缓存读取错误（超时/连接失败）返回 tokenUnavailable；撤销、世代不匹配、过期或身份不一致返回 tokenInvalid。
+func (c *Client) tokenStatus() tokenState {
 	if c == nil || c.authToken == "" {
-		return false
+		return tokenInvalid
 	}
 
-	// 仅构造一个不含请求体的局部 request，避免持有完整 HTTP 请求及其大 Body。
-	req, err := http.NewRequest(http.MethodGet, "http://websocket.local/", nil)
-	if err != nil {
-		return false
+	if c.User == nil {
+		return tokenInvalid
 	}
-	req.Header.Set("Authorization", c.authToken)
-	r := &ghttp.Request{Request: req}
-
-	// 缓存后端（如 Redis）暂时不可用时必须快速失败并关闭连接，不能无限阻塞。
-	ctx, cancel := context.WithTimeout(req.Context(), tokenCheckTimeout)
+	// 只读校验不续期，直接复用令牌包的批量查询，不构造 HTTP 请求对象。
+	ctx, cancel := context.WithTimeout(c.Context(), tokenCheckTimeout)
 	defer cancel()
-	r.SetCtx(ctx)
+	if err := token.ValidateRawCredentials(ctx, c.authToken, c.User); err != nil {
+		if token.IsUnavailable(err) {
+			return tokenUnavailable
+		}
+		return tokenInvalid
+	}
+	return tokenValid
+}
 
-	user, err := token.PeekLoginUser(r)
-	if err != nil || user == nil {
-		return false
-	}
-	if c.User != nil && (user.Id != c.User.Id || user.App != c.User.App) {
-		return false
-	}
-	return true
+// tokenValid 校验建连令牌是否仍然有效；仅在确定有效时返回 true。
+func (c *Client) tokenValid() bool {
+	return c.tokenStatus() == tokenValid
 }
 
 // kickResponse 构造内部踢出消息。
@@ -230,9 +238,22 @@ func (c *Client) read() {
 	defer ticker.Stop()
 
 	for {
-		if !c.tokenValid() {
+		switch c.tokenStatus() {
+		case tokenInvalid:
 			c.kickAndClose()
 			return
+		case tokenUnavailable:
+			// 会话存储暂不可用：不处理任何消息，也不发送终止 kick，
+			// 退避后重试；缓存恢复后连接继续有效，避免一次缓存抖动踢掉所有在线连接。
+			g.Log().Warningf(mctx, "websocket client %s token check unavailable, pause message handling", c.ID)
+			timer := time.NewTimer(tokenUnavailableBackoff)
+			select {
+			case <-c.done:
+				timer.Stop()
+				return
+			case <-timer.C:
+			}
+			continue
 		}
 
 		select {
@@ -243,9 +264,13 @@ func (c *Client) read() {
 				return
 			}
 			// 消息到达后再校验一次，避免循环顶部校验通过后令牌在 1 秒内被撤销。
-			if !c.tokenValid() {
+			switch c.tokenStatus() {
+			case tokenInvalid:
 				c.kickAndClose()
 				return
+			case tokenUnavailable:
+				// 无法确认权限时不执行业务消息，等缓存恢复后继续。
+				continue
 			}
 			handlerMsg(c, result.message)
 		case <-ticker.C:
@@ -307,7 +332,33 @@ func (c *Client) write() {
 			}
 			// 其余消息写出前校验令牌；失效时 writer 自己写 kick 再退出，
 			// 不通过 kickAndClose（否则 message 被丢弃且 kick 未必能写出）。
-			if !c.tokenValid() {
+			// 会话存储暂不可用时不能写出无法校验权限的数据，也不发终止 kick：
+			// 退避等待存储恢复后重新校验同一条消息，避免缓存抖动误断正常连接。
+			status := c.tokenStatus()
+			aborted := false
+			for status == tokenUnavailable {
+				timer := time.NewTimer(tokenUnavailableBackoff)
+				select {
+				case <-c.done:
+					timer.Stop()
+					aborted = true
+				case <-timer.C:
+				}
+				if aborted || c.terminalKick.Load() {
+					break
+				}
+				status = c.tokenStatus()
+			}
+			if aborted {
+				if c.terminalKick.Load() {
+					writeKick()
+				}
+				return
+			}
+			if c.terminalKick.Load() || c.isClosed() {
+				continue
+			}
+			if status == tokenInvalid {
 				writeKick()
 				return
 			}

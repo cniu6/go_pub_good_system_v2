@@ -184,6 +184,15 @@ func (s *sMiddleware) Addon(r *ghttp.Request) {
 	}
 }
 
+// authFailureCode 区分凭据失效（未授权）与会话存储暂不可用（可重试的服务繁忙），
+// 避免前端在基础设施抖动时清掉用户有效登录态。
+func authFailureCode(err error) int {
+	if token.IsUnavailable(err) {
+		return gcode.CodeServerBusy.Code()
+	}
+	return gcode.CodeNotAuthorized.Code()
+}
+
 // DeliverUserContext 将用户信息传递到上下文中
 func (s *sMiddleware) DeliverUserContext(r *ghttp.Request) (err error) {
 	user, err := token.ParseLoginUser(r)
