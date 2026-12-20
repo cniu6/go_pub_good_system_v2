@@ -1,6 +1,7 @@
 package queue
 
 import (
+	"context"
 	"testing"
 	"time"
 
@@ -49,5 +50,42 @@ func TestRabbitMaxRetryBounded(t *testing.T) {
 	// 退避不超过 5 分钟，避免无限即时重投。
 	if d := backoff(defaultDiskRetryBase, rabbitMaxRetry); d > 5*time.Minute {
 		t.Fatalf("backoff = %v exceeds cap", d)
+	}
+}
+
+type rabbitFakeNacker struct {
+	multiple bool
+	requeue  bool
+	calls    int
+}
+
+func (f *rabbitFakeNacker) Nack(multiple, requeue bool) error {
+	f.multiple, f.requeue = multiple, requeue
+	f.calls++
+	return nil
+}
+
+func TestRabbitPublishFailureRequeuesOriginalAfterBackoff(t *testing.T) {
+	delivery := &rabbitFakeNacker{}
+	delay := 15 * time.Millisecond
+	started := time.Now()
+	if err := requeueRabbitAfterPublishFailure(context.Background(), delivery, delay); err != nil {
+		t.Fatal(err)
+	}
+	if elapsed := time.Since(started); elapsed < delay {
+		t.Fatalf("requeued after %v, want at least %v of global message backoff", elapsed, delay)
+	}
+	if delivery.calls != 1 || delivery.multiple || !delivery.requeue {
+		t.Fatalf("Nack calls=%d multiple=%v requeue=%v, want one single-message requeue", delivery.calls, delivery.multiple, delivery.requeue)
+	}
+
+	canceled, cancel := context.WithCancel(context.Background())
+	cancel()
+	stoppedDelivery := &rabbitFakeNacker{}
+	if err := requeueRabbitAfterPublishFailure(canceled, stoppedDelivery, time.Second); err == nil {
+		t.Fatal("shutdown context should stop delayed requeue")
+	}
+	if stoppedDelivery.calls != 0 {
+		t.Fatal("shutdown should leave the original unacked for channel-close redelivery")
 	}
 }

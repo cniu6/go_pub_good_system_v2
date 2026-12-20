@@ -15,11 +15,12 @@ import (
 )
 
 const (
-	rabbitDefaultPrefetch    = 10               // 默认预取数量
-	rabbitConfirmTimeout     = 5 * time.Second  // 生产者等待broker确认超时时间
-	rabbitReconnectInterval  = 3 * time.Second  // 消费者断线重连间隔
-	rabbitDelayQueueExpireMs = int64(60 * 1000) // 延迟队列在最后一条消息过期后的保留时间
-	rabbitMaxRetry           = redisMaxRetry    // 消费失败最大重试次数，与磁盘/redis 队列保持一致
+	rabbitDefaultPrefetch       = 10               // 默认预取数量
+	rabbitConfirmTimeout        = 5 * time.Second  // 生产者等待broker确认超时时间
+	rabbitReconnectInterval     = 3 * time.Second  // 消费者断线重连间隔
+	rabbitDelayQueueExpireMs    = int64(60 * 1000) // 延迟队列在最后一条消息过期后的保留时间
+	rabbitMaxRetry              = redisMaxRetry    // 消费失败最大重试次数，与磁盘/redis 队列保持一致
+	rabbitPublishFailureBackoff = time.Second      // 重试/死信发布失败后重新投递的退避时间
 )
 
 type RabbitMq struct {
@@ -325,8 +326,8 @@ func (r *RabbitMq) subscribe(topic string) (ch *amqp.Channel, deliveries <-chan 
 }
 
 // consume 处理消息直到通道关闭。失败时先通过延迟队列可靠发布重试消息，
-// 等发布确认成功后再 Ack 原投递，杜绝无限 Nack 立即重投；发布失败则 Nack 且不重投，
-// 由 broker 死信或人工处理，避免跨组/跨轮重复。
+// 等发布确认成功后再 Ack 原投递；重试或死信发布失败时保留原消息并有界退避，
+// 避免确认消息已丢失或立即重投造成热循环。
 func (r *RabbitMq) consume(ch *amqp.Channel, deliveries <-chan amqp.Delivery, topic string, receiveDo func(mqMsg MqMsg) error) {
 	defer func() {
 		_ = ch.Close()
@@ -356,8 +357,12 @@ func (r *RabbitMq) consume(ch *amqp.Channel, deliveries <-chan amqp.Delivery, to
 			// 超过重试上限：进入死信队列（发布确认后才 Ack 原消息）。
 			if err := r.publishDeadLetter(ctx, msg, handleErr); err == nil {
 				_ = d.Ack(false)
-			} else if nerr := d.Nack(false, false); nerr != nil {
-				Logger().Warningf(ctx, "rabbitmq nack err, topic:%v, msgId:%v, err:%+v", topic, msg.MsgId, nerr)
+			} else {
+				Logger().Warningf(ctx, "rabbitmq dead-letter publish failed, topic:%v, msgId:%v, err:%+v", topic, msg.MsgId, err)
+				if nerr := requeueRabbitAfterPublishFailure(rabbitManager.ctx, d, rabbitPublishFailureBackoff); nerr != nil {
+					Logger().Warningf(ctx, "rabbitmq delayed requeue err, topic:%v, msgId:%v, err:%+v", topic, msg.MsgId, nerr)
+					return
+				}
 			}
 			continue
 		}
@@ -367,9 +372,30 @@ func (r *RabbitMq) consume(ch *amqp.Channel, deliveries <-chan amqp.Delivery, to
 		if err := r.publishRetry(ctx, msg, delay); err == nil {
 			// 重试消息已经可靠发布并确认，原投递可以安全确认。
 			_ = d.Ack(false)
-		} else if nerr := d.Nack(false, false); nerr != nil {
-			Logger().Warningf(ctx, "rabbitmq nack err, topic:%v, msgId:%v, err:%+v", topic, msg.MsgId, nerr)
+		} else {
+			Logger().Warningf(ctx, "rabbitmq retry publish failed, topic:%v, msgId:%v, err:%+v", topic, msg.MsgId, err)
+			if nerr := requeueRabbitAfterPublishFailure(rabbitManager.ctx, d, rabbitPublishFailureBackoff); nerr != nil {
+				Logger().Warningf(ctx, "rabbitmq delayed requeue err, topic:%v, msgId:%v, err:%+v", topic, msg.MsgId, nerr)
+				return
+			}
 		}
+	}
+}
+
+type rabbitDeliveryNacker interface {
+	Nack(multiple, requeue bool) error
+}
+
+// requeueRabbitAfterPublishFailure 在确认副本失败后先持有原投递等待，再重新入队；
+// 这样其他消费者也看不到它直到退避结束，不会绕过本进程的等待。
+func requeueRabbitAfterPublishFailure(ctx context.Context, delivery rabbitDeliveryNacker, delay time.Duration) error {
+	timer := time.NewTimer(delay)
+	defer timer.Stop()
+	select {
+	case <-ctx.Done():
+		return ctx.Err()
+	case <-timer.C:
+		return delivery.Nack(false, true)
 	}
 }
 

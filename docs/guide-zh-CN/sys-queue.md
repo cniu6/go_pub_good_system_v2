@@ -194,7 +194,7 @@ Redis 原生延迟语义：zset 不是可消费的 list，只有 `ZRANGEBYSCORE`
   - rabbitmq：`<group>.<topic>.dead` 队列（可用管理台/CLI 查看）。
   - pgsql：`hg_sys_queue_message` 表中 `status=1` 的记录。
 - 磁盘队列旧路径：`path` 未配置时沿用 `config/storage/diskqueue`；旧版本数据文件保持原样，不会因为延迟/死信目录的新增而迁移或删除。若修改了 `path`，需人工迁移旧目录中的数据文件与 `.index`。
-- rabbitmq：同一 exchange 使用带组名的 routing key，避免跨组重复投递；失败时先通过延迟队列可靠发布重试消息并等待发布确认，确认成功后再 Ack 原投递，杜绝无限即时 Nack 重投。
+- rabbitmq：同一 exchange 使用带组名的 routing key，避免跨组重复投递；失败时先通过延迟队列可靠发布重试消息并等待发布确认，确认成功后再 Ack 原投递。若重试/死信副本发布未获确认，原消息保持未确认并等待 1 秒后再 Nack 重入队，避免其他消费者绕过退避；进程在等待期间关闭时，broker 会在 channel 关闭后重新投递原消息。
 
 ### 控制台
 
