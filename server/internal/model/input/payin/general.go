@@ -39,8 +39,7 @@ type NotifyModel struct {
 	OutTradeNo    string      `json:"outTradeNo"    description:"商户订单号"`
 	TransactionId string      `json:"transactionId" description:"交易号"`
 	PayAt         *gtime.Time `json:"payAt"         description:"支付时间"`
-	// ActualAmount 是渠道确认的实付金额（买家实际支付/商家实际入账口径见各渠道实现），
-	// 用于充值入账是否覆盖订单金额的判断；优惠时可能小于订单总额。
+	// ActualAmount 是渠道确认的买家实付金额，用于判断充值入账是否覆盖订单金额；优惠时可能小于订单总额。
 	ActualAmount float64 `json:"actualAmount"  description:"渠道实付金额"`
 	// RefundableAmount 是可用于退款上限的资金金额（商家实收口径）。
 	// 支付宝 receipt_amount、微信 payer_total、QQ cash_fee；绝不回退到订单总额。

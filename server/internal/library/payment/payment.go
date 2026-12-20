@@ -43,6 +43,18 @@ func IsLocalCreateFailure(err error) bool {
 	return errors.As(err, &unsupported)
 }
 
+// RefundableFunds 返回支付日志可用于退款的资金金额。
+// 新记录使用渠道明确提供的可退金额；迁移前历史记录为空时回退到原实付字段。
+func RefundableFunds(pay *entity.PayLog) float64 {
+	if pay == nil {
+		return 0
+	}
+	if pay.RefundableAmount != nil {
+		return *pay.RefundableAmount
+	}
+	return pay.ActualAmount
+}
+
 // IsSupportedTradeType 判断交易方式是否被当前渠道支持（本地可确定，不访问渠道）。
 func IsSupportedTradeType(payType, tradeType string) bool {
 	// 只列各渠道 CreateOrder 实际实现的交易方式，避免前置校验通过后仍返回本地错误。

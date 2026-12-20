@@ -59,19 +59,17 @@ func (s *sPay) applyNotification(ctx context.Context, in *payin.PayNotifyInp, cl
 		return
 	}
 
-	// 支付日志 actual_amount 同时作为入账覆盖判断和退款上限，取更保守的渠道可退资金金额：
-	// 支付宝实收、微信/QQ买家实付。字段缺失时沿用实付；显式 0 则保留 0 待核对，不猜全额。
-	settledAmount := data.ActualAmount
-	if data.HasRefundableAmount && data.RefundableAmount < settledAmount {
-		settledAmount = data.RefundableAmount
-	}
-
+	// actual_amount 始终保存买家实付，作为充值入账覆盖判断；退款净额单独保存到
+	// refundable_amount。支付宝 receipt_amount 可能低于 buyer_pay_amount，二者不能取小后混用。
 	if models.PayStatus != consts.PayStatusWait {
 		// 已支付成功的记录允许补跑业务回调（回调实现需保证幂等），
-		// 避免首次回调失败后支付平台重试被"已处理"拦截导致已支付未入账
+		// 避免首次回调失败后支付平台重试被"已处理"拦截导致已支付未入账。
 		if models.PayStatus == consts.PayStatusOk {
-			if models.TransactionId != data.TransactionId || models.ActualAmount != settledAmount {
+			if models.TransactionId != data.TransactionId {
 				return nil, gerror.New("重复通知与已处理支付记录不一致，请核对渠道交易")
+			}
+			if err = s.reconcileNotifiedAmounts(ctx, models, data); err != nil {
+				return nil, err
 			}
 			err = payment.NotifyCall(ctx, &payin.NotifyCallFuncInp{Pay: models})
 			return
@@ -91,17 +89,23 @@ func (s *sPay) applyNotification(ctx context.Context, in *payin.PayNotifyInp, cl
 	models.TransactionId = data.TransactionId
 	models.PayStatus = consts.PayStatusOk
 	models.PayAt = data.PayAt
-	models.ActualAmount = settledAmount
+	models.ActualAmount = data.ActualAmount // 全额优惠产生的零实付也必须写入。
 	models.PayIp = in.ClientIP
 	models.TraceIds = gjson.New(traceIds)
 
 	cols := dao.PayLog.Columns()
+	payData := g.Map{
+		cols.TransactionId: models.TransactionId, cols.PayStatus: models.PayStatus,
+		cols.PayAt: models.PayAt, cols.PayIp: models.PayIp, cols.TraceIds: models.TraceIds,
+		cols.ActualAmount: models.ActualAmount,
+	}
+	if data.HasRefundableAmount {
+		refundableAmount := data.RefundableAmount
+		models.RefundableAmount = &refundableAmount
+		payData[cols.RefundableAmount] = refundableAmount
+	}
 	result, err := s.Model(ctx).Where(cols.Id, models.Id).Where(cols.PayStatus, consts.PayStatusWait).
-		Data(g.Map{
-			cols.TransactionId: models.TransactionId, cols.PayStatus: models.PayStatus,
-			cols.PayAt: models.PayAt, cols.PayIp: models.PayIp, cols.TraceIds: models.TraceIds,
-			cols.ActualAmount: models.ActualAmount, // 全额优惠产生的零实付也必须写入。
-		}).Update()
+		Data(payData).Update()
 	if err != nil {
 		return
 	}
@@ -117,8 +121,11 @@ func (s *sPay) applyNotification(ctx context.Context, in *payin.PayNotifyInp, cl
 		if err = s.Model(ctx).Where(cols.Id, models.Id).Scan(&stored); err != nil {
 			return nil, err
 		}
-		if stored == nil || stored.PayStatus != consts.PayStatusOk || stored.TransactionId != data.TransactionId || stored.ActualAmount != settledAmount {
+		if stored == nil || stored.PayStatus != consts.PayStatusOk || stored.TransactionId != data.TransactionId {
 			return nil, gerror.New("并发通知与已处理支付记录不一致，请核对渠道交易")
+		}
+		if err = s.reconcileNotifiedAmounts(ctx, stored, data); err != nil {
+			return nil, gerror.Wrap(err, "并发通知支付金额核对失败")
 		}
 		models = stored
 	}
@@ -126,4 +133,72 @@ func (s *sPay) applyNotification(ctx context.Context, in *payin.PayNotifyInp, cl
 	// 回调业务（同步执行，失败返回错误交由支付平台重试）
 	err = payment.NotifyCall(ctx, &payin.NotifyCallFuncInp{Pay: models})
 	return
+}
+
+// notifiedAmountsMatch 允许升级前将可退款金额误存入 actual_amount 的记录，
+// 仅在验签通知明确同时给出买家实付与较低退款金额时识别并修复该历史折叠值。
+func notifiedAmountsMatch(pay *entity.PayLog, data *payin.NotifyModel) bool {
+	if pay == nil || data == nil {
+		return false
+	}
+	if pay.ActualAmount != data.ActualAmount {
+		if pay.RefundableAmount != nil || !data.HasRefundableAmount ||
+			data.RefundableAmount >= data.ActualAmount || pay.ActualAmount != data.RefundableAmount {
+			return false
+		}
+	}
+	return !data.HasRefundableAmount || pay.RefundableAmount == nil || *pay.RefundableAmount == data.RefundableAmount
+}
+
+// reconcileNotifiedAmounts 修复历史折叠金额或补存可退款金额；通知交易号和金额已通过验签与绑定校验。
+func (s *sPay) reconcileNotifiedAmounts(ctx context.Context, pay *entity.PayLog, data *payin.NotifyModel) error {
+	if !notifiedAmountsMatch(pay, data) {
+		return gerror.New("重复通知与已处理支付记录金额不一致，请核对渠道交易")
+	}
+	actualChanged := pay.ActualAmount != data.ActualAmount
+	refundableMissing := data.HasRefundableAmount && pay.RefundableAmount == nil
+	if !actualChanged && !refundableMissing {
+		return nil
+	}
+
+	cols := dao.PayLog.Columns()
+	updates := g.Map{}
+	if actualChanged {
+		updates[cols.ActualAmount] = data.ActualAmount
+	}
+	if refundableMissing {
+		updates[cols.RefundableAmount] = data.RefundableAmount
+	}
+	result, err := s.Model(ctx).
+		Where(cols.Id, pay.Id).
+		Where(cols.PayStatus, consts.PayStatusOk).
+		Where(cols.TransactionId, data.TransactionId).
+		Where(cols.ActualAmount, pay.ActualAmount).
+		Data(updates).Update()
+	if err != nil {
+		return gerror.Wrap(err, "修正支付金额口径失败")
+	}
+	affected, err := result.RowsAffected()
+	if err != nil {
+		return gerror.Wrap(err, "读取支付金额修正结果失败")
+	}
+	if affected != 1 {
+		var latest *entity.PayLog
+		if err = s.Model(ctx).Where(cols.Id, pay.Id).Scan(&latest); err != nil {
+			return err
+		}
+		if latest == nil || latest.PayStatus != consts.PayStatusOk || latest.TransactionId != data.TransactionId ||
+			!notifiedAmountsMatch(latest, data) {
+			return gerror.New("支付金额记录并发变化，请核对渠道交易")
+		}
+		pay.ActualAmount = latest.ActualAmount
+		pay.RefundableAmount = latest.RefundableAmount
+		return nil
+	}
+	pay.ActualAmount = data.ActualAmount
+	if data.HasRefundableAmount {
+		refundableAmount := data.RefundableAmount
+		pay.RefundableAmount = &refundableAmount
+	}
+	return nil
 }

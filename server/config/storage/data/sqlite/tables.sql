@@ -279,7 +279,8 @@ CREATE TABLE `hg_pay_log` (                               -- 支付_支付日志
   `transaction_id` TEXT DEFAULT NULL,                     -- 交易号
   `pay_type` TEXT NOT NULL,                               -- 支付类型
   `pay_amount` decimal(10,2) NOT NULL DEFAULT 0.00,       -- 支付金额
-  `actual_amount` decimal(10,2) DEFAULT NULL,             -- 实付金额
+  `actual_amount` decimal(10,2) DEFAULT NULL,             -- 买家实付金额
+  `refundable_amount` decimal(10,2) DEFAULT NULL,         -- 商家可退款资金金额
   `pay_status` INTEGER DEFAULT 0,                         -- 支付状态
   `pay_at` datetime DEFAULT NULL,                         -- 支付时间
   `trade_type` TEXT DEFAULT '',                           -- 交易类型

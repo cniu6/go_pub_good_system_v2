@@ -50,3 +50,17 @@ func TestChannelsReturnLocalFailureBeforeChannelRequest(t *testing.T) {
 		t.Fatalf("unsupported trade type = %v, want local failure", err)
 	}
 }
+
+func TestRefundableFundsFallsBackOnlyForLegacyRows(t *testing.T) {
+	refund := 80.0
+	if got := payment.RefundableFunds(&entity.PayLog{ActualAmount: 100, RefundableAmount: &refund}); got != 80 {
+		t.Fatalf("explicit refundable amount = %v, want 80", got)
+	}
+	zero := 0.0
+	if got := payment.RefundableFunds(&entity.PayLog{ActualAmount: 100, RefundableAmount: &zero}); got != 0 {
+		t.Fatalf("explicit zero refundable amount = %v, want 0", got)
+	}
+	if got := payment.RefundableFunds(&entity.PayLog{ActualAmount: 80}); got != 80 {
+		t.Fatalf("legacy fallback = %v, want 80", got)
+	}
+}

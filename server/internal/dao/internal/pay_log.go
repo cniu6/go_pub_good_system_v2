@@ -21,70 +21,72 @@ type PayLogDao struct {
 
 // PayLogColumns defines and stores column names for the table hg_pay_log.
 type PayLogColumns struct {
-	Id            string // 主键
-	MemberId      string // 会员ID
-	AppId         string // 应用ID
-	AddonsName    string // 插件名称
-	OrderSn       string // 关联订单号
-	OrderGroup    string // 组别[默认统一支付类型]
-	Openid        string // openid
-	MchId         string // 商户支付账户
-	Subject       string // 订单标题
-	Detail        string // 支付商品详情
-	AuthCode      string // 刷卡码
-	OutTradeNo    string // 商户订单号
-	TransactionId string // 交易号
-	PayType       string // 支付类型
-	PayAmount     string // 支付金额
-	ActualAmount  string // 实付金额
-	PayStatus     string // 支付状态
-	PayAt         string // 支付时间
-	TradeType     string // 交易类型
-	RefundSn      string // 退款单号
-	IsRefund      string // 是否退款
-	Custom        string // 自定义参数
-	CreateIp      string // 创建者IP
-	PayIp         string // 支付者IP
-	NotifyUrl     string // 支付通知回调地址
-	ReturnUrl     string // 买家付款成功跳转地址
-	TraceIds      string // 链路ID集合
-	Status        string // 状态
-	CreatedAt     string // 创建时间
-	UpdatedAt     string // 修改时间
+	Id               string // 主键
+	MemberId         string // 会员ID
+	AppId            string // 应用ID
+	AddonsName       string // 插件名称
+	OrderSn          string // 关联订单号
+	OrderGroup       string // 组别[默认统一支付类型]
+	Openid           string // openid
+	MchId            string // 商户支付账户
+	Subject          string // 订单标题
+	Detail           string // 支付商品详情
+	AuthCode         string // 刷卡码
+	OutTradeNo       string // 商户订单号
+	TransactionId    string // 交易号
+	PayType          string // 支付类型
+	PayAmount        string // 支付金额
+	ActualAmount     string // 买家实付金额
+	RefundableAmount string // 商家可退款资金金额
+	PayStatus        string // 支付状态
+	PayAt            string // 支付时间
+	TradeType        string // 交易类型
+	RefundSn         string // 退款单号
+	IsRefund         string // 是否退款
+	Custom           string // 自定义参数
+	CreateIp         string // 创建者IP
+	PayIp            string // 支付者IP
+	NotifyUrl        string // 支付通知回调地址
+	ReturnUrl        string // 买家付款成功跳转地址
+	TraceIds         string // 链路ID集合
+	Status           string // 状态
+	CreatedAt        string // 创建时间
+	UpdatedAt        string // 修改时间
 }
 
 // payLogColumns holds the columns for the table hg_pay_log.
 var payLogColumns = PayLogColumns{
-	Id:            "id",
-	MemberId:      "member_id",
-	AppId:         "app_id",
-	AddonsName:    "addons_name",
-	OrderSn:       "order_sn",
-	OrderGroup:    "order_group",
-	Openid:        "openid",
-	MchId:         "mch_id",
-	Subject:       "subject",
-	Detail:        "detail",
-	AuthCode:      "auth_code",
-	OutTradeNo:    "out_trade_no",
-	TransactionId: "transaction_id",
-	PayType:       "pay_type",
-	PayAmount:     "pay_amount",
-	ActualAmount:  "actual_amount",
-	PayStatus:     "pay_status",
-	PayAt:         "pay_at",
-	TradeType:     "trade_type",
-	RefundSn:      "refund_sn",
-	IsRefund:      "is_refund",
-	Custom:        "custom",
-	CreateIp:      "create_ip",
-	PayIp:         "pay_ip",
-	NotifyUrl:     "notify_url",
-	ReturnUrl:     "return_url",
-	TraceIds:      "trace_ids",
-	Status:        "status",
-	CreatedAt:     "created_at",
-	UpdatedAt:     "updated_at",
+	Id:               "id",
+	MemberId:         "member_id",
+	AppId:            "app_id",
+	AddonsName:       "addons_name",
+	OrderSn:          "order_sn",
+	OrderGroup:       "order_group",
+	Openid:           "openid",
+	MchId:            "mch_id",
+	Subject:          "subject",
+	Detail:           "detail",
+	AuthCode:         "auth_code",
+	OutTradeNo:       "out_trade_no",
+	TransactionId:    "transaction_id",
+	PayType:          "pay_type",
+	PayAmount:        "pay_amount",
+	ActualAmount:     "actual_amount",
+	RefundableAmount: "refundable_amount",
+	PayStatus:        "pay_status",
+	PayAt:            "pay_at",
+	TradeType:        "trade_type",
+	RefundSn:         "refund_sn",
+	IsRefund:         "is_refund",
+	Custom:           "custom",
+	CreateIp:         "create_ip",
+	PayIp:            "pay_ip",
+	NotifyUrl:        "notify_url",
+	ReturnUrl:        "return_url",
+	TraceIds:         "trace_ids",
+	Status:           "status",
+	CreatedAt:        "created_at",
+	UpdatedAt:        "updated_at",
 }
 
 // NewPayLogDao creates and returns a new DAO object for table data access.

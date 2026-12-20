@@ -7,6 +7,7 @@ package alipay
 
 import (
 	"context"
+
 	"github.com/go-pay/gopay"
 	"github.com/go-pay/gopay/alipay"
 	"github.com/gogf/gf/v2/errors/gerror"
@@ -48,32 +49,36 @@ func (h *aliPay) Refund(ctx context.Context, in payin.RefundInp) (res *payin.Ref
 	if err != nil {
 		return nil, gerror.Wrap(err, "支付宝退款请求结果未确认，请核对支付平台后处理")
 	}
-	if err = checkRefundResponse(refund); err != nil {
-		return nil, err
+	rejected, responseErr := checkRefundResponse(refund)
+	if responseErr != nil {
+		return &payin.RefundModel{Rejected: rejected}, responseErr
 	}
 	return &payin.RefundModel{}, nil
 }
 
 // checkRefundResponse 将支付宝退款响应映射为明确的受理状态。
-// fund_change=N 也可能是幂等重放，不能据此确认“未退款”。
-func checkRefundResponse(refund *alipay.TradeRefundResponse) error {
+// fund_change=N 也可能是幂等重放，不能据此确认“未退款”；仅把交易不存在分类为确定拒绝。
+func checkRefundResponse(refund *alipay.TradeRefundResponse) (rejected bool, err error) {
 	if refund == nil || refund.Response == nil {
-		return gerror.New("支付宝退款响应为空，退款结果未确认，请核对支付平台后处理")
+		return false, gerror.New("支付宝退款响应为空，退款结果未确认，请核对支付平台后处理")
 	}
 	response := refund.Response
 	switch response.Code {
 	case "":
-		return gerror.New("支付宝退款响应缺少业务结果码，退款结果未确认，请核对支付平台后处理")
+		return false, gerror.New("支付宝退款响应缺少业务结果码，退款结果未确认，请核对支付平台后处理")
 	case "10000":
 	default:
-		return gerror.Newf("支付宝返回业务错误，退款结果未确认(code:%s subCode:%s subMsg:%s)，请核对支付平台后处理",
+		if response.Code == "40004" && response.SubCode == "ACQ.TRADE_NOT_EXIST" {
+			return true, gerror.Newf("支付宝确认原交易不存在，退款请求未受理(code:%s subCode:%s)", response.Code, response.SubCode)
+		}
+		return false, gerror.Newf("支付宝返回业务错误，退款结果未确认(code:%s subCode:%s subMsg:%s)，请核对支付平台后处理",
 			response.Code, response.SubCode, response.SubMsg)
 	}
 	if response.FundChange != "Y" {
-		return gerror.Newf("支付宝未确认本次退款资金变化(fund_change:%s)，退款结果未确认，请核对支付平台后处理",
+		return false, gerror.Newf("支付宝未确认本次退款资金变化(fund_change:%s)，退款结果未确认，请核对支付平台后处理",
 			response.FundChange)
 	}
-	return nil
+	return false, nil
 }
 
 // Notify 异步通知
@@ -103,14 +108,12 @@ func (h *aliPay) Notify(ctx context.Context, in payin.NotifyInp) (res *payin.Not
 		err = gerror.New("解析订单参数失败！")
 		return
 	}
-
 	if notify.TradeStatus != "TRADE_SUCCESS" {
 		err = gerror.New("非交易支付成功状态，无需处理！")
 		// 这里如果相对非交易支付成功状态进行处理，可自行调整此处逻辑
 		// ...
 		return
 	}
-
 	if notify.OutTradeNo == "" {
 		err = gerror.New("订单中没有找到商户单号！")
 		return
@@ -129,7 +132,7 @@ func (h *aliPay) Notify(ctx context.Context, in payin.NotifyInp) (res *payin.Not
 }
 
 // mapNotifyAmounts 将已验签的支付宝通知金额映射为明确的资金口径。
-// buyer_pay_amount 是买家现金实付，receipt_amount 是商家实收，两者不可混用。
+// buyer_pay_amount 缺失时按零实付保守处理，不把订单总额冒充买家实付；receipt_amount 是商家实收，两者不可混用.
 func mapNotifyAmounts(notify *NotifyRequest) *payin.NotifyModel {
 	res := &payin.NotifyModel{
 		TransactionId: notify.TradeNo,
@@ -138,11 +141,8 @@ func mapNotifyAmounts(notify *NotifyRequest) *payin.NotifyModel {
 		AppId:         notify.AppId,
 		TotalAmount:   gconv.Float64(notify.TotalAmount),
 	}
-	if notify.BuyerPayAmount != "" {
-		res.ActualAmount = gconv.Float64(notify.BuyerPayAmount)
-	} else {
-		res.ActualAmount = gconv.Float64(notify.TotalAmount)
-	}
+	// 空 buyer_pay_amount 映射为零实付，支付会留在已支付待核对状态，不会自动入账。
+	res.ActualAmount = gconv.Float64(notify.BuyerPayAmount)
 	// 退款上限只取商家实收；显式 0 与缺失分开标记，缺失时不假定全额也不覆盖实付。
 	if notify.ReceiptAmount != "" {
 		res.HasRefundableAmount = true

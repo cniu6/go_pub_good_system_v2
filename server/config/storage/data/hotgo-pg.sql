@@ -631,6 +631,7 @@ CREATE TABLE IF NOT EXISTS hg_pay_log (
     pay_type VARCHAR(32) NOT NULL,
     pay_amount NUMERIC(10,2) NOT NULL DEFAULT 0.00,
     actual_amount NUMERIC(10,2),
+    refundable_amount NUMERIC(10,2),
     pay_status SMALLINT DEFAULT 0,
     pay_at timestamptz,
     trade_type VARCHAR(16) DEFAULT '',
@@ -663,7 +664,8 @@ COMMENT ON COLUMN hg_pay_log.out_trade_no IS '商户订单号';
 COMMENT ON COLUMN hg_pay_log.transaction_id IS '交易号';
 COMMENT ON COLUMN hg_pay_log.pay_type IS '支付类型';
 COMMENT ON COLUMN hg_pay_log.pay_amount IS '支付金额';
-COMMENT ON COLUMN hg_pay_log.actual_amount IS '实付金额';
+COMMENT ON COLUMN hg_pay_log.actual_amount IS '买家实付金额';
+COMMENT ON COLUMN hg_pay_log.refundable_amount IS '商家可退款资金金额';
 COMMENT ON COLUMN hg_pay_log.pay_status IS '支付状态';
 COMMENT ON COLUMN hg_pay_log.pay_at IS '支付时间';
 COMMENT ON COLUMN hg_pay_log.trade_type IS '交易类型';

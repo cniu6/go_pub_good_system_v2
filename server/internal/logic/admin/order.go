@@ -74,7 +74,7 @@ func (s *sAdminOrder) updateRefund(ctx context.Context, id int64, from int, data
 type refundVerification struct {
 	Pay        *entity.PayLog
 	Credited   float64 // 已核实的历史入账金额（来自资金流水）
-	Refundable float64 // 渠道可退金额（支付日志实付）
+	Refundable float64 // 渠道可退资金（新字段为空时兼容旧实付）
 	AlreadyOut float64 // 已成功退款金额
 	MemberId   int64
 }
@@ -126,7 +126,7 @@ func (s *sAdminOrder) verifyRefundable(ctx context.Context, order *entity.AdminO
 	}
 
 	return &refundVerification{
-		Pay: pay, Credited: credited, Refundable: pay.ActualAmount,
+		Pay: pay, Credited: credited, Refundable: payment.RefundableFunds(pay),
 		AlreadyOut: already, MemberId: order.MemberId,
 	}, nil
 }
@@ -507,7 +507,12 @@ func (s *sAdminOrder) ReconcilePending(ctx context.Context, in *adminin.OrderRec
 	orderCols := dao.AdminOrder.Columns()
 	payCols := dao.PayLog.Columns()
 	var orders []*entity.AdminOrder
+	// 先按已验签支付记录过滤，再限制订单数；如果先截取待付款订单再筛支付日志，
+	// 较早的已支付未入账订单会被大量普通未支付订单永久挤出扫描窗口。
+	paidOrderSns := service.Pay().Model(ctx).Fields(payCols.OrderSn).
+		Where(payCols.PayStatus, consts.PayStatusOk)
 	err = s.Model(ctx).Where(orderCols.Status, consts.OrderStatusNotPay).
+		WhereIn(orderCols.OrderSn, paidOrderSns).
 		OrderDesc(orderCols.Id).Limit(in.Limit).Scan(&orders)
 	if err != nil || len(orders) == 0 {
 		if err != nil {

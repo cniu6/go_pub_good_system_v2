@@ -82,9 +82,10 @@ func (s *sPayRefund) refund(ctx context.Context, in *payin.PayRefundInp, newClie
 		return
 	}
 
-	// 退款上限只取支付日志里已验签的实付金额（商家实际资金），并且扣除已经成功退款的部分。
-	// 不能回退到订单金额：历史折扣订单的入账额低于订单额时，先扣后再补会造成资金死循环。
-	refundLimit := models.ActualAmount
+	// 退款上限取渠道可退资金金额，并扣除已经成功退款的部分。
+	// 历史记录缺少 refundable_amount 时回退到旧 actual_amount；绝不回退到订单总额。
+	refundableAmount := payment.RefundableFunds(models)
+	refundLimit := refundableAmount
 	var refunded float64
 	var refundRows []*entity.PayRefund
 	if err = dao.PayRefund.Ctx(ctx).Where(dao.PayRefund.Columns().OrderSn, in.OrderSn).
@@ -99,8 +100,8 @@ func (s *sPayRefund) refund(ctx context.Context, in *payin.PayRefundInp, newClie
 	refundLimit -= refunded
 	if math.IsNaN(refundLimit) || math.IsInf(refundLimit, 0) || refundLimit <= 0 ||
 		math.IsNaN(in.RefundMoney) || math.IsInf(in.RefundMoney, 0) || in.RefundMoney <= 0 || in.RefundMoney > refundLimit {
-		err = gerror.Newf("退款金额[%v]不合法，应大于0且不超过可退金额[%v]（实付[%v]已退[%v]）",
-			in.RefundMoney, refundLimit, models.ActualAmount, refunded)
+		err = gerror.Newf("退款金额[%v]不合法，应大于0且不超过剩余可退金额[%v]（买家实付[%v]渠道可退[%v]已退[%v]）",
+			in.RefundMoney, refundLimit, models.ActualAmount, refundableAmount, refunded)
 		return
 	}
 

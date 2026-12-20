@@ -31,6 +31,17 @@ func TestMapNotifyAmounts(t *testing.T) {
 			wantRefundable: 0,
 			wantHas:        false,
 		},
+		{
+			name:           "missing buyer-paid amount stays zero instead of order total",
+			req:            &NotifyRequest{TotalAmount: "100", ReceiptAmount: "80"},
+			wantActual:     0,
+			wantRefundable: 80,
+			wantHas:        true,
+		},
+		{
+			name: "explicit zero buyer-paid amount is allowed",
+			req:  &NotifyRequest{TotalAmount: "100", BuyerPayAmount: "0.00"},
+		},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
