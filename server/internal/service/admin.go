@@ -187,6 +187,8 @@ type (
 		ApplyRefund(ctx context.Context, in *adminin.OrderApplyRefundInp) (err error)
 		// ReconcileNotify 核对已支付的充值订单并幂等补入账
 		ReconcileNotify(ctx context.Context, in *adminin.OrderReconcileNotifyInp) (err error)
+		// ReconcilePending 查询已支付但业务待入账的充值订单
+		ReconcilePending(ctx context.Context, in *adminin.OrderReconcilePendingInp) (list []*adminin.OrderReconcilePendingModel, err error)
 		// PayNotify 支付成功通知
 		PayNotify(ctx context.Context, in *payin.NotifyCallFuncInp) (err error)
 		// Create 创建充值订单

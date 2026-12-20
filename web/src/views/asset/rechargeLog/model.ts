@@ -23,6 +23,7 @@ export interface State {
   payLogPayStatus: number;
   payLogIsRefund: number;
   payLogActualAmount: number;
+  reconcilePending?: boolean;
   memberBySumma?: null | MemberSumma;
 }
 
@@ -163,8 +164,8 @@ export const columns = [
     title: '对账提示',
     key: 'reconcileHint',
     render(row) {
-      // 渠道已支付但业务仍待付款：需要管理员按支付平台结果核对后补跑。
-      if (row.payLogPayStatus === 2 && row.status === 1) {
+      // 以服务端标记为准：渠道已支付但业务仍待付款，需要管理员按支付平台结果核对后补跑。
+      if (row.reconcilePending === true) {
         return '已支付未入账，待核对';
       }
       return '-';

@@ -495,6 +495,62 @@ func (s *sAdminOrder) ReconcileNotify(ctx context.Context, in *adminin.OrderReco
 	return nil
 }
 
+// ReconcilePending 查询“渠道已支付但业务仍待付款”的充值订单摘要，供对账告警和人工核对使用。
+// 只读，不修改资金状态，不请求支付渠道；单笔实付是否覆盖订单金额由补跑入口再次校验。
+func (s *sAdminOrder) ReconcilePending(ctx context.Context, in *adminin.OrderReconcilePendingInp) (list []*adminin.OrderReconcilePendingModel, err error) {
+	if in == nil {
+		in = &adminin.OrderReconcilePendingInp{}
+	}
+	if err = validate.PreFilter(ctx, in); err != nil {
+		return
+	}
+	orderCols := dao.AdminOrder.Columns()
+	payCols := dao.PayLog.Columns()
+	var orders []*entity.AdminOrder
+	err = s.Model(ctx).Where(orderCols.Status, consts.OrderStatusNotPay).
+		OrderDesc(orderCols.Id).Limit(in.Limit).Scan(&orders)
+	if err != nil || len(orders) == 0 {
+		if err != nil {
+			return
+		}
+		return []*adminin.OrderReconcilePendingModel{}, nil
+	}
+	orderSns := make([]string, 0, len(orders))
+	orderById := make(map[string]*entity.AdminOrder, len(orders))
+	for _, order := range orders {
+		orderSns = append(orderSns, order.OrderSn)
+		orderById[order.OrderSn] = order
+	}
+	var pays []*entity.PayLog
+	if err = service.Pay().Model(ctx).WhereIn(payCols.OrderSn, orderSns).
+		Where(payCols.PayStatus, consts.PayStatusOk).
+		OrderAsc(payCols.Id).Scan(&pays); err != nil {
+		return
+	}
+	// 以已验签支付记录为准，每笔待付款订单最多展示一条已支付记录，不猜测未确认结果。
+	list = make([]*adminin.OrderReconcilePendingModel, 0, len(pays))
+	seen := make(map[string]struct{}, len(pays))
+	for _, pay := range pays {
+		order := orderById[pay.OrderSn]
+		if order == nil {
+			continue
+		}
+		if _, ok := seen[pay.OrderSn]; ok {
+			continue
+		}
+		seen[pay.OrderSn] = struct{}{}
+		item := &adminin.OrderReconcilePendingModel{
+			Id: order.Id, OrderSn: order.OrderSn, Money: order.Money,
+			ActualAmount: pay.ActualAmount, OutTradeNo: pay.OutTradeNo, PayType: pay.PayType,
+		}
+		if order.CreatedAt != nil {
+			item.CreatedAt = order.CreatedAt.String()
+		}
+		list = append(list, item)
+	}
+	return
+}
+
 // Create 创建充值订单
 func (s *sAdminOrder) Create(ctx context.Context, in *adminin.OrderCreateInp) (res *adminin.OrderCreateModel, err error) {
 	if err = validate.PreFilter(ctx, in); err != nil {
@@ -616,8 +672,21 @@ func (s *sAdminOrder) List(ctx context.Context, in *adminin.OrderListInp) (list 
 		return
 	}
 
-	err = mod.Fields(fields).Page(in.Page, in.PerPage).OrderDesc(dao.AdminOrder.Columns().Id).Scan(&list)
+	if err = mod.Fields(fields).Page(in.Page, in.PerPage).OrderDesc(dao.AdminOrder.Columns().Id).Scan(&list); err != nil {
+		return
+	}
+	// 服务端明确标记“渠道已支付但业务仍待付款”的订单，供管理端对账提示与补跑按钮使用。
+	for _, row := range list {
+		if row != nil && isReconcilePending(row.Status, row.PayStatus) {
+			row.ReconcilePending = true
+		}
+	}
 	return
+}
+
+// isReconcilePending 判断订单是否处于“渠道已支付但业务仍待付款”，需要人工对账或补跑入账。
+func isReconcilePending(orderStatus, payStatus int) bool {
+	return orderStatus == consts.OrderStatusNotPay && payStatus == consts.PayStatusOk
 }
 
 // Export 导出充值订单

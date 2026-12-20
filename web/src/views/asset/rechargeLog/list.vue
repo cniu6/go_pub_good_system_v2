@@ -137,8 +137,8 @@
             onClick: handleReconcileNotify.bind(null, record),
             auth: ['/order/reconcileNotify'],
             ifShow: () => {
-              // 仅对已有商户单号的待付款订单开放，避免对未下单草稿误操作。
-              return record.status == 1 && !!record.payLogOutTradeNo;
+              // 仅对服务端标记为“已支付未入账”的待付款订单开放，避免对未支付或未下单草稿误操作。
+              return record.reconcilePending === true;
             },
           },
           {

@@ -132,12 +132,13 @@ func (in *OrderListInp) Filter(ctx context.Context) (err error) {
 
 type OrderListModel struct {
 	entity.AdminOrder
-	OutTradeNo    string            `json:"payLogOutTradeNo"  dc:"商户订单号"`
-	PayType       string            `json:"payLogPayType"  dc:"支付类型"`
-	PayStatus     int               `json:"payLogPayStatus" dc:"支付状态"`
-	IsRefund      int               `json:"payLogIsRefund" dc:"支付退款状态"`
-	ActualAmount  float64           `json:"payLogActualAmount" dc:"渠道实付金额"`
-	MemberBySumma *hook.MemberSumma `json:"memberBySumma"   dc:"下单用户信息"`
+	OutTradeNo       string            `json:"payLogOutTradeNo"  dc:"商户订单号"`
+	PayType          string            `json:"payLogPayType"  dc:"支付类型"`
+	PayStatus        int               `json:"payLogPayStatus" dc:"支付状态"`
+	IsRefund         int               `json:"payLogIsRefund" dc:"支付退款状态"`
+	ActualAmount     float64           `json:"payLogActualAmount" dc:"渠道实付金额"`
+	ReconcilePending bool              `json:"reconcilePending" dc:"已支付但未入账，待核对补跑"`
+	MemberBySumma    *hook.MemberSumma `json:"memberBySumma"   dc:"下单用户信息"`
 }
 
 // OrderExportModel 导出充值订单
@@ -183,3 +184,26 @@ func (in *OrderReconcileNotifyInp) Filter(ctx context.Context) error {
 }
 
 type OrderReconcileNotifyModel struct{}
+
+// OrderReconcilePendingInp 查询待核对的已支付未入账订单。
+type OrderReconcilePendingInp struct {
+	Limit int `json:"limit" dc:"最大返回数量"`
+}
+
+func (in *OrderReconcilePendingInp) Filter(ctx context.Context) error {
+	if in.Limit <= 0 || in.Limit > 500 {
+		in.Limit = 100
+	}
+	return nil
+}
+
+// OrderReconcilePendingModel 已支付但业务待入账的充值订单摘要；不含用户敏感资料。
+type OrderReconcilePendingModel struct {
+	Id          int64   `json:"id" dc:"订单ID"`
+	OrderSn     string  `json:"orderSn" dc:"业务订单号"`
+	Money       float64 `json:"money" dc:"充值金额"`
+	ActualAmount float64 `json:"actualAmount" dc:"渠道实付金额"`
+	OutTradeNo  string  `json:"outTradeNo" dc:"商户订单号"`
+	PayType     string  `json:"payType" dc:"支付方式"`
+	CreatedAt   string  `json:"createdAt" dc:"创建时间"`
+}

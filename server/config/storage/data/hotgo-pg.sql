@@ -3033,7 +3033,8 @@ INSERT INTO hg_sys_cron (id, group_id, title, name, params, pattern, policy, cou
     (2, 1, '测试带参数', 'test2', 'hotGo,3,欢迎使用hotGo！', '* * * * * *', 1, 0, 10, '测试有参数任务', 2, '2022-10-01 06:02:09', '2023-11-17 18:38:49'),
     (3, 1, '测试带参数-多任务', 'test2', 'hotGo,3,这是同一个执行方法开多个定时任务的实例！', '* * * * * *', 1, 1, 10, '相同的执行方法，可以开启多个任务', 2, '2023-11-17 16:12:26', '2023-11-20 10:11:47'),
     (4, 1, '测试带参数-错误', 'test2', '666', '* * * * * *', 1, 1, 10, '参入一个错误的参数格式，来模拟执行出错示例', 2, '2023-11-17 18:23:39', '2023-11-17 18:39:59'),
-    (10, 1, '关闭过期订单', 'close_order', '', '0 */10 * * * *', 1, 1, 100, '取消过期订单，10分钟运行一次', 2, '2023-04-22 21:58:47', '2023-11-18 11:54:07');
+    (10, 1, '关闭过期订单', 'close_order', '', '0 */10 * * * *', 1, 1, 100, '取消过期订单，10分钟运行一次', 2, '2023-04-22 21:58:47', '2023-11-18 11:54:07'),
+    (11, 1, '充值支付对账告警', 'pay_reconcile_alert', '', '0 */5 * * * *', 1, 0, 110, '扫描已支付未入账充值订单并记录告警，5分钟运行一次', 2, '2026-12-16 00:00:00', '2026-12-16 00:00:00');
 
 -- --------------------------------------------------------
 
@@ -7105,7 +7106,7 @@ FROM (SELECT MAX(id) AS max_id FROM hg_sys_provinces) AS seed, hg_sys_provinces_
 WHERE seq.last_value < seed.max_id OR (seq.last_value = seed.max_id AND NOT seq.is_called);
 
 -- hg_sys_cron
-ALTER SEQUENCE hg_sys_cron_id_seq RESTART WITH 11;
+ALTER SEQUENCE hg_sys_cron_id_seq RESTART WITH 12;
 
 -- hg_sys_cron_group
 ALTER SEQUENCE hg_sys_cron_group_id_seq RESTART WITH 3;
