@@ -224,6 +224,7 @@
   import { useRouter, useRoute } from 'vue-router';
   import { useSendCode, isValidEmail, isValidMobile } from '@/hooks/common';
   import { adaModalWidth } from '@/utils/hotgo';
+  import { aesEcb } from '@/utils/encrypt';
   import {
     updateMemberPwd,
     updateMemberMobile,
@@ -336,7 +337,11 @@
         return;
       }
       pwdSubmitting.value = true;
-      updateMemberPwd({ ...formValue.value })
+      updateMemberPwd({
+        ...formValue.value,
+        oldPassword: aesEcb.encrypt(formValue.value.oldPassword),
+        newPassword: aesEcb.encrypt(formValue.value.newPassword),
+      })
         .then(() => {
           message.success('密码已更新，请重新登录');
           showModal.value = false;

@@ -126,7 +126,7 @@
       <FormOther moduleKey="register" tag="注册账号" @update-active-module="updateActiveModule" />
     </n-space>
 
-    <DemoAccount @login="handleDemoAccountLogin" />
+    <DemoAccount @fill="handleDemoAccountFill" />
   </n-form>
 </template>
 
@@ -293,14 +293,21 @@
     }
   }
 
-  async function handleDemoAccountLogin(user: { username: string; password: string }) {
+  async function handleDemoAccountFill(user: { username: string; password: string }) {
     if (loading.value) return;
-    const params = {
-      username: user.username,
-      password: aesEcb.encrypt(user.password),
-      isLock: true,
-    };
-    await handleLoginResp(userStore.login(params));
+    if (props.mode !== 'account') {
+      updateActiveModule('account');
+    }
+    onCredentialChange();
+    formInline.value.username = user.username;
+    formInline.value.pass = user.password;
+    formInline.value.code = '';
+    await refreshCode();
+    if (!loginCaptchaSwitch.value) {
+      handleSubmit({ preventDefault() {} });
+    } else {
+      message.info('已填入演示账号，请输入验证码后点击登录');
+    }
   }
 
   const handleMobileSubmit = (e) => {
