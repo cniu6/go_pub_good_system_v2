@@ -76,4 +76,16 @@ type LoginLogExportModel struct {
 type LoginLogPushInp struct {
 	Response *adminin.LoginModel
 	Err      error
+	Username string // 本次尝试的账号；用户不存在时 Response 为空，用来补记
+}
+
+// LoginLogSnapshot 登录日志异步写入前的请求快照
+type LoginLogSnapshot struct {
+	ReqId     string
+	Username  string
+	ErrMsg    string
+	Response  *adminin.LoginModel
+	ClientIp  string
+	UserAgent string
+	LoginAt   *gtime.Time
 }

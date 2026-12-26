@@ -23,12 +23,12 @@ import (
 	"hotgo/internal/library/location"
 	"hotgo/internal/library/queue"
 	"hotgo/internal/model/entity"
-	"hotgo/internal/model/input/adminin"
 	"hotgo/internal/model/input/form"
 	"hotgo/internal/model/input/sysin"
 	"hotgo/internal/service"
 	"hotgo/utility/convert"
 	"hotgo/utility/excel"
+	"hotgo/utility/simple"
 	"hotgo/utility/useragent"
 )
 
@@ -81,15 +81,36 @@ func (s *sSysLoginLog) List(ctx context.Context, in *sysin.LoginLogListInp) (lis
 		return list, totalCount, err
 	}
 
+	reqIds := make([]string, 0, len(list))
 	for _, v := range list {
 		if v.Response.Contains("token") {
 			v.Response.Set("token", "******")
 		}
 		v.Os = useragent.GetOs(v.UserAgent)
 		v.Browser = useragent.GetBrowser(v.UserAgent)
-		v.SysLogId, err = dao.SysLog.Ctx(ctx).Fields(dao.SysLog.Columns().Id).Where(dao.SysLog.Columns().ReqId, v.ReqId).Value()
+		if v.ReqId != "" {
+			reqIds = append(reqIds, v.ReqId)
+		}
+	}
+
+	// 批量查询关联的请求日志ID，避免逐行查询产生 N+1
+	if len(reqIds) > 0 {
+		var records gdb.Result
+		records, err = dao.SysLog.Ctx(ctx).
+			Fields(dao.SysLog.Columns().Id, dao.SysLog.Columns().ReqId).
+			WhereIn(dao.SysLog.Columns().ReqId, reqIds).
+			All()
 		if err != nil {
 			return nil, 0, err
+		}
+		sysLogIds := make(map[string]gdb.Value, len(records))
+		for _, record := range records {
+			sysLogIds[record[dao.SysLog.Columns().ReqId].String()] = record[dao.SysLog.Columns().Id]
+		}
+		for _, v := range list {
+			if id, ok := sysLogIds[v.ReqId]; ok {
+				v.SysLogId = id
+			}
 		}
 	}
 	return
@@ -128,10 +149,10 @@ func (s *sSysLoginLog) Delete(ctx context.Context, in *sysin.LoginLogDeleteInp) 
 	return
 }
 
-// Push 推送登录日志
+// Push 推送登录日志（快照后立即返回，归属地解析与写入在独立协程中异步执行）
 func (s *sSysLoginLog) Push(ctx context.Context, in *sysin.LoginLogPushInp) {
-	if in.Response == nil {
-		in.Response = new(adminin.LoginModel)
+	if in == nil {
+		in = new(sysin.LoginLogPushInp)
 	}
 
 	r := ghttp.RequestFromCtx(ctx)
@@ -140,39 +161,39 @@ func (s *sSysLoginLog) Push(ctx context.Context, in *sysin.LoginLogPushInp) {
 		return
 	}
 
-	clientIp := location.GetClientIp(r)
-	ipData, err := location.GetLocation(ctx, clientIp)
-	if err != nil {
-		g.Log().Debugf(ctx, "location.GetLocation clientIp:%v, err:%+v", clientIp, err)
+	// 请求结束后上下文和 Request 可能失效，先把写日志需要的数据拷出来
+	snapshot := sysin.LoginLogSnapshot{
+		ReqId:     gctx.CtxId(ctx),
+		Username:  in.Username,
+		ClientIp:  location.GetClientIp(r),
+		UserAgent: r.UserAgent(),
+		LoginAt:   gtime.Now(),
 	}
-
-	if ipData == nil {
-		ipData = new(location.IpLocationData)
-	}
-
-	var models entity.SysLoginLog
-	models.ReqId = gctx.CtxId(ctx)
-	models.MemberId = in.Response.Id
-	models.Username = in.Response.Username
-	models.LoginAt = gtime.Now()
-	models.LoginIp = clientIp
-	models.UserAgent = r.UserAgent()
-	models.ProvinceId = ipData.ProvinceCode
-	models.CityId = ipData.CityCode
-	models.Status = consts.StatusEnabled
-
 	if in.Err != nil {
-		models.Status = consts.StatusDisable
-		models.ErrMsg = in.Err.Error()
+		snapshot.ErrMsg = in.Err.Error()
 	}
-
-	models.Response = gjson.New(consts.NilJsonToString)
 	if in.Response != nil {
 		copied := *in.Response
 		copied.Token = ""
-		models.Response = gjson.New(copied)
+		snapshot.Response = &copied
+		if snapshot.Username == "" {
+			snapshot.Username = snapshot.Response.Username
+		}
 	}
 
+	// 脱离请求取消信号，避免请求结束后队列或数据库写入被中断
+	simple.SafeGo(context.WithoutCancel(ctx), func(ctx context.Context) {
+		s.pushLoginLog(ctx, snapshot)
+	})
+}
+
+func (s *sSysLoginLog) pushLoginLog(ctx context.Context, snapshot sysin.LoginLogSnapshot) {
+	ipData, err := location.GetLocation(ctx, snapshot.ClientIp)
+	if err != nil || ipData == nil {
+		ipData = new(location.IpLocationData)
+	}
+
+	models := buildLoginLogModel(snapshot, ipData)
 	if queue.Enabled() {
 		err = queue.Push(consts.QueueLoginLogTopic, models)
 	} else {
@@ -181,6 +202,33 @@ func (s *sSysLoginLog) Push(ctx context.Context, in *sysin.LoginLogPushInp) {
 	if err != nil {
 		g.Log().Warningf(ctx, "写入登录日志失败 uid:%d err:%+v", models.MemberId, err)
 	}
+}
+
+func buildLoginLogModel(snapshot sysin.LoginLogSnapshot, ipData *location.IpLocationData) (models entity.SysLoginLog) {
+	if ipData == nil {
+		ipData = new(location.IpLocationData)
+	}
+
+	models.ReqId = snapshot.ReqId
+	models.Username = snapshot.Username
+	models.LoginAt = snapshot.LoginAt
+	models.LoginIp = snapshot.ClientIp
+	models.UserAgent = snapshot.UserAgent
+	models.ProvinceId = ipData.ProvinceCode
+	models.CityId = ipData.CityCode
+	models.Status = consts.StatusEnabled
+	models.ErrMsg = snapshot.ErrMsg
+
+	models.Response = gjson.New(consts.NilJsonToString)
+	if snapshot.Response != nil {
+		models.MemberId = snapshot.Response.Id
+		models.Response = gjson.New(snapshot.Response)
+	}
+
+	if snapshot.ErrMsg != "" {
+		models.Status = consts.StatusDisable
+	}
+	return
 }
 
 // RealWrite 真实写入
