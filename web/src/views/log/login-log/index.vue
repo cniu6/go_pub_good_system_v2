@@ -58,6 +58,7 @@
         </template>
       </BasicTable>
     </n-card>
+    <View ref="viewRef" />
   </div>
 </template>
 
@@ -70,11 +71,11 @@
   import { List, Export, Delete } from '@/api/loginLog';
   import { columns, schemas, loadOptions } from './model';
   import { ExportOutlined, DeleteOutlined } from '@vicons/antd';
-  import { useRouter } from 'vue-router';
   import { adaTableScrollX } from '@/utils/hotgo';
+  import View from './view.vue';
 
   const { hasPermission } = usePermission();
-  const router = useRouter();
+  const viewRef = ref();
   const actionRef = ref();
   const dialog = useDialog();
   const message = useMessage();
@@ -96,7 +97,7 @@
             onClick: handleView.bind(null, record),
             auth: ['/loginLog/view'],
             ifShow: () => {
-              return record.sysLogId > 0;
+              return record.id > 0;
             },
           },
           {
@@ -133,7 +134,7 @@
   }
 
   function handleView(record: Recordable) {
-    router.push({ name: 'log_view', params: { id: record.sysLogId } });
+    viewRef.value?.openModal(record.id);
   }
 
   function handleDelete(record: Recordable) {

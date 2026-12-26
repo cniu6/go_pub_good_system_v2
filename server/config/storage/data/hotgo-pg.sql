@@ -1198,6 +1198,11 @@ CREATE TABLE IF NOT EXISTS hg_sys_login_log (
     province_id BIGINT,
     city_id BIGINT,
     user_agent VARCHAR(512),
+    url VARCHAR(255),
+    method VARCHAR(16),
+    post_data JSONB,
+    header_data JSONB,
+    error_code INT DEFAULT 0,
     err_msg VARCHAR(1000),
     status SMALLINT NOT NULL DEFAULT 1,
     created_at timestamptz,
@@ -1215,6 +1220,11 @@ COMMENT ON COLUMN hg_sys_login_log.login_ip IS '登录IP';
 COMMENT ON COLUMN hg_sys_login_log.province_id IS '省编码';
 COMMENT ON COLUMN hg_sys_login_log.city_id IS '市编码';
 COMMENT ON COLUMN hg_sys_login_log.user_agent IS 'UA信息';
+COMMENT ON COLUMN hg_sys_login_log.url IS '请求地址';
+COMMENT ON COLUMN hg_sys_login_log.method IS '请求方式';
+COMMENT ON COLUMN hg_sys_login_log.post_data IS 'POST数据';
+COMMENT ON COLUMN hg_sys_login_log.header_data IS '请求头';
+COMMENT ON COLUMN hg_sys_login_log.error_code IS '错误码';
 COMMENT ON COLUMN hg_sys_login_log.err_msg IS '错误提示';
 COMMENT ON COLUMN hg_sys_login_log.status IS '状态';
 COMMENT ON COLUMN hg_sys_login_log.created_at IS '创建时间';

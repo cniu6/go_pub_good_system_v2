@@ -29,6 +29,7 @@ type LoginLogViewInp struct {
 
 type LoginLogViewModel struct {
 	entity.SysLoginLog
+	CityLabel string `json:"cityLabel"`
 }
 
 // LoginLogListInp 获取登录日志列表
@@ -81,11 +82,16 @@ type LoginLogPushInp struct {
 
 // LoginLogSnapshot 登录日志异步写入前的请求快照
 type LoginLogSnapshot struct {
-	ReqId     string
-	Username  string
-	ErrMsg    string
-	Response  *adminin.LoginModel
-	ClientIp  string
-	UserAgent string
-	LoginAt   *gtime.Time
+	ReqId      string
+	Username   string
+	ErrMsg     string
+	Response   *adminin.LoginModel
+	ClientIp   string
+	UserAgent  string
+	Url        string
+	Method     string
+	PostData   *gjson.Json
+	HeaderData *gjson.Json
+	ErrorCode  int
+	LoginAt    *gtime.Time
 }

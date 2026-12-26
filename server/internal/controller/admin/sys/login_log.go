@@ -10,6 +10,7 @@ package sys
 import (
 	"context"
 	"hotgo/api/admin/loginlog"
+	"hotgo/internal/model/input/sysin"
 	"hotgo/internal/service"
 )
 
@@ -41,5 +42,19 @@ func (c *cLoginLog) Export(ctx context.Context, req *loginlog.ExportReq) (res *l
 // Delete 删除登录日志
 func (c *cLoginLog) Delete(ctx context.Context, req *loginlog.DeleteReq) (res *loginlog.DeleteRes, err error) {
 	err = service.SysLoginLog().Delete(ctx, &req.LoginLogDeleteInp)
+	return
+}
+
+// View 获取指定登录日志
+func (c *cLoginLog) View(ctx context.Context, req *loginlog.ViewReq) (res *loginlog.ViewRes, err error) {
+	data, err := service.SysLoginLog().View(ctx, &req.LoginLogViewInp)
+	if err != nil {
+		return
+	}
+	if data == nil {
+		data = new(sysin.LoginLogViewModel)
+	}
+	res = new(loginlog.ViewRes)
+	res.LoginLogViewModel = data
 	return
 }
