@@ -148,7 +148,7 @@ func (s *sAdminSite) Register(ctx context.Context, in *adminin.RegisterInp) (err
 // AccountLogin 账号登录
 func (s *sAdminSite) AccountLogin(ctx context.Context, in *adminin.AccountLoginInp) (res *adminin.LoginModel, err error) {
 	defer func() {
-		service.SysLoginLog().Push(ctx, &sysin.LoginLogPushInp{Response: res, Err: err})
+		service.SysLoginLog().Push(ctx, &sysin.LoginLogPushInp{Response: res, Err: err, Username: in.Username})
 		if err == nil {
 			_ = s.delLoginFailTimes(ctx, in.Username)
 		}
@@ -196,7 +196,7 @@ func (s *sAdminSite) AccountLogin(ctx context.Context, in *adminin.AccountLoginI
 // MobileLogin 手机号登录
 func (s *sAdminSite) MobileLogin(ctx context.Context, in *adminin.MobileLoginInp) (res *adminin.LoginModel, err error) {
 	defer func() {
-		service.SysLoginLog().Push(ctx, &sysin.LoginLogPushInp{Response: res, Err: err})
+		service.SysLoginLog().Push(ctx, &sysin.LoginLogPushInp{Response: res, Err: err, Username: in.Mobile})
 		if err == nil {
 			_ = s.delLoginFailTimes(ctx, in.Mobile)
 		}

@@ -18,6 +18,7 @@ import (
 	"github.com/gogf/gf/v2/util/gconv"
 	"hotgo/internal/consts"
 	"hotgo/internal/dao"
+	"hotgo/internal/library/contexts"
 	"hotgo/internal/library/hgorm/handler"
 	"hotgo/internal/library/hgorm/hook"
 	"hotgo/internal/library/location"
@@ -149,6 +150,21 @@ func (s *sSysLoginLog) Delete(ctx context.Context, in *sysin.LoginLogDeleteInp) 
 	return
 }
 
+// View 获取指定登录日志
+func (s *sSysLoginLog) View(ctx context.Context, in *sysin.LoginLogViewInp) (res *sysin.LoginLogViewModel, err error) {
+	if err = s.Model(ctx).Hook(hook.CityLabel).WherePri(in.Id).Scan(&res); err != nil {
+		err = gerror.Wrap(err, consts.ErrorORM)
+		return
+	}
+	if res == nil {
+		res = new(sysin.LoginLogViewModel)
+	}
+	if res.Response != nil && res.Response.Contains("token") {
+		res.Response.Set("token", "******")
+	}
+	return
+}
+
 // Push 推送登录日志（快照后立即返回，归属地解析与写入在独立协程中异步执行）
 func (s *sSysLoginLog) Push(ctx context.Context, in *sysin.LoginLogPushInp) {
 	if in == nil {
@@ -163,11 +179,16 @@ func (s *sSysLoginLog) Push(ctx context.Context, in *sysin.LoginLogPushInp) {
 
 	// 请求结束后上下文和 Request 可能失效，先把写日志需要的数据拷出来
 	snapshot := sysin.LoginLogSnapshot{
-		ReqId:     gctx.CtxId(ctx),
-		Username:  in.Username,
-		ClientIp:  location.GetClientIp(r),
-		UserAgent: r.UserAgent(),
-		LoginAt:   gtime.Now(),
+		ReqId:      gctx.CtxId(ctx),
+		Username:   in.Username,
+		ClientIp:   location.GetClientIp(r),
+		UserAgent:  r.UserAgent(),
+		Url:        r.URL.Path,
+		Method:     r.Method,
+		PostData:   loginLogPostData(ctx),
+		HeaderData: loginLogHeaderData(r),
+		ErrorCode:  loginLogErrorCode(in.Err),
+		LoginAt:    gtime.Now(),
 	}
 	if in.Err != nil {
 		snapshot.ErrMsg = in.Err.Error()
@@ -218,7 +239,18 @@ func buildLoginLogModel(snapshot sysin.LoginLogSnapshot, ipData *location.IpLoca
 	models.CityId = ipData.CityCode
 	models.Status = consts.StatusEnabled
 	models.ErrMsg = snapshot.ErrMsg
+	models.Url = snapshot.Url
+	models.Method = snapshot.Method
+	models.PostData = snapshot.PostData
+	models.HeaderData = snapshot.HeaderData
+	models.ErrorCode = snapshot.ErrorCode
 
+	if models.PostData == nil || models.PostData.IsNil() {
+		models.PostData = gjson.New(consts.NilJsonToString)
+	}
+	if models.HeaderData == nil || models.HeaderData.IsNil() {
+		models.HeaderData = gjson.New(consts.NilJsonToString)
+	}
 	models.Response = gjson.New(consts.NilJsonToString)
 	if snapshot.Response != nil {
 		models.MemberId = snapshot.Response.Id
@@ -229,6 +261,49 @@ func buildLoginLogModel(snapshot sysin.LoginLogSnapshot, ipData *location.IpLoca
 		models.Status = consts.StatusDisable
 	}
 	return
+}
+
+// loginLogErrorCode 提取登录错误码，普通业务错误未显式指定 code 时记为 -1
+func loginLogErrorCode(err error) int {
+	if err == nil {
+		return 0
+	}
+	code := gerror.Code(err).Code()
+	if code == 0 {
+		return -1
+	}
+	return code
+}
+
+// loginLogPostData 提取登录请求参数，并脱敏密码、手机号、验证码等敏感字段（不污染原始上下文数据）
+func loginLogPostData(ctx context.Context) *gjson.Json {
+	postData := gjson.New(consts.NilJsonToString)
+	if mctx := contexts.Get(ctx); mctx != nil {
+		if body, ok := mctx.Data["request.body"].(*gjson.Json); ok && body != nil && !body.IsNil() {
+			// redactSensitiveJson 会原地修改 map，先序列化再解析得到独立副本避免污染请求上下文
+			raw, err := body.MarshalJSON()
+			if err != nil {
+				return postData
+			}
+			redacted := redactSensitiveJson(gjson.New(raw))
+			if redacted != nil && !redacted.IsNil() && len(redacted.Map()) > 0 {
+				return redacted
+			}
+		}
+	}
+	return postData
+}
+
+// loginLogHeaderData 提取登录请求头，并移除令牌、Cookie 等敏感头
+func loginLogHeaderData(r *ghttp.Request) *gjson.Json {
+	headerData := make(map[string][]string, len(r.Header))
+	for k, v := range r.Header {
+		if isSensitiveKey(k) {
+			continue
+		}
+		headerData[k] = append([]string(nil), v...)
+	}
+	return gjson.New(headerData)
 }
 
 // RealWrite 真实写入

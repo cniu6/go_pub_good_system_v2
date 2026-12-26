@@ -37,3 +37,13 @@ type DeleteReq struct {
 }
 
 type DeleteRes struct{}
+
+// ViewReq 获取指定登录日志
+type ViewReq struct {
+	g.Meta `path:"/loginLog/view" method:"get" tags:"登录日志" summary:"获取指定登录日志"`
+	sysin.LoginLogViewInp
+}
+
+type ViewRes struct {
+	*sysin.LoginLogViewModel
+}

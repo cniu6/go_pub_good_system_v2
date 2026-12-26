@@ -22,3 +22,12 @@ export function Delete(params) {
 export function Export(params) {
   jumpExport('/loginLog/export', params);
 }
+
+// 获取指定登录日志
+export function View(params) {
+  return http.request({
+    url: '/loginLog/view',
+    method: 'GET',
+    params,
+  });
+}
