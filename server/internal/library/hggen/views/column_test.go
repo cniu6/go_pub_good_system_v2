@@ -92,6 +92,19 @@ func TestDoTableColumnsBindsMetadata(t *testing.T) {
 	}
 }
 
+func TestTableColumnsSQLUsesCurrentSchema(t *testing.T) {
+	sql, args := tableColumnsSQL(&gdb.ConfigNode{Type: consts.DBPgsql, Name: "hotgo"}, "sys_user")
+	if !strings.Contains(sql, "current_schema()") {
+		t.Fatalf("expected current_schema() in pgsql SQL: %q", sql)
+	}
+	if strings.Contains(sql, "'public'") {
+		t.Fatalf("pgsql SQL must not hardcode 'public' schema: %q", sql)
+	}
+	if len(args) != 1 || args[0] != "sys_user" {
+		t.Fatalf("unexpected args: %v", args)
+	}
+}
+
 func TestDoTableColumnsRejectsInvalidTableName(t *testing.T) {
 	_, err := DoTableColumns(context.Background(), &sysin.GenCodesColumnListInp{Table: "sys_user; DROP TABLE x"}, gendao.CGenDaoInput{})
 	if err == nil || !strings.Contains(err.Error(), "非法的表名") {
