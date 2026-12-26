@@ -11,3 +11,20 @@ push.sh
 /server/logs/
 /server/config/storage/cache/
 /server/config/storage/diskqueue/
+
+# Editor / tool local state
+/.vscode/
+/.breezell/
+/.claude/
+/.tmp/
+
+# Unrelated reference projects placed locally (never commit into this repo)
+/资料/
+
+# Build & test artifacts
+*.exe
+*.exe~
+*.test
+*.out
+*.log
+*.tsbuildinfo

@@ -280,9 +280,6 @@ importers:
       vite-plugin-compression:
         specifier: ^0.5.1
         version: 0.5.1(vite@6.4.6(@types/node@22.20.7)(jiti@1.21.7)(less@4.9.1)(terser@5.51.4)(tsx@4.23.15)(yaml@2.9.1))
-      vite-plugin-require-transform:
-        specifier: ^1.0.21
-        version: 1.0.21
       vite-plugin-style-import:
         specifier: ^2.0.0
         version: 2.0.0(vite@6.4.6(@types/node@22.20.7)(jiti@1.21.7)(less@4.9.1)(terser@5.51.4)(tsx@4.23.15)(yaml@2.9.1))
@@ -3809,9 +3806,6 @@ packages:
     resolution: {integrity: sha512-5QJKBDc+gNYVqL/skgFAP81Yuzo9R+EAf19d+EtsMF/i8kFUpNi3J/H01QD3Oo8zBQn+NzoCIFkpPLynoOzaJg==}
     peerDependencies:
       vite: '>=2.0.0'
-
-  vite-plugin-require-transform@1.0.21:
-    resolution: {integrity: sha512-A3SrHhVg9tCW35O7E8kcuB71YTEdVd3EaM1zh6gbH4zxy4WzXSfcNf0UiWmaHHhr6wdFhiiAGdpR6S0SUxXkGQ==}
 
   vite-plugin-style-import@2.0.0:
     resolution: {integrity: sha512-qtoHQae5dSUQPo/rYz/8p190VU5y19rtBaeV7ryLa/AYAU/e9CG89NrN/3+k7MR8mJy/GPIu91iJ3zk9foUOSA==}
@@ -7685,15 +7679,6 @@ snapshots:
       debug: 4.4.3
       fs-extra: 10.1.0
       vite: 6.4.6(@types/node@22.20.7)(jiti@1.21.7)(less@4.9.1)(terser@5.51.4)(tsx@4.23.15)(yaml@2.9.1)
-    transitivePeerDependencies:
-      - supports-color
-
-  vite-plugin-require-transform@1.0.21:
-    dependencies:
-      '@babel/generator': 7.29.17
-      '@babel/parser': 7.29.18
-      '@babel/traverse': 7.29.18
-      '@babel/types': 7.29.18
     transitivePeerDependencies:
       - supports-color
 

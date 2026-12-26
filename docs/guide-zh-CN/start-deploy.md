@@ -72,7 +72,7 @@ docker run --rm -p 8000:8000 \
   hotgo:tag
 ```
 
-镜像构建入口为 `server/Makefile` 的 `make image tag=...`：`gf docker` 从 `server/` 运行，`cmd_docker.go` 自动将构建上下文识别为项目根，以便 `.dockerignore` 与 Dockerfile 的 `build/hotgo`、`deploy/docker/` 路径一致；先运行 `build.bat` 准备可执行文件。
+镜像构建入口为 `server/Makefile` 的 `make image tag=...`：直接在仓库根目录运行 `docker build -f deploy/docker/Dockerfile`，使构建上下文、`.dockerignore` 与 Dockerfile 中的 `build/hotgo`、`deploy/docker/` 路径一致；先运行 `build.bat` 准备可执行文件。
 
 `deploy/kustomize/kustomize/` 的 base/overlay 可离线渲染检查，不执行 apply：
 

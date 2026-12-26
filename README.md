@@ -1,197 +1,118 @@
-# HotGo-V2
+# go_pub_good_system_v2
 
-<div align="center">
-	<img width="140px" src="https://gmycos.facms.cn/hotgo/logo.sig.png">
-    <p>
-        <h1>HotGo V2</h1>
-    </p>
-    <p align="center">
-        <a href="https://goframe.org/pages/viewpage.action?pageId=1114119" target="_blank">
-	        <img src="https://img.shields.io/badge/goframe-2.10.3-green" alt="goframe">
-	    </a>
-	    <a href="https://v3.vuejs.org/" target="_blank">
-	        <img src="https://img.shields.io/badge/vue.js-vue3.5-green" alt="vue">
-	    </a>
-	    <a href="https://www.naiveui.com" target="_blank">
-	        <img src="https://img.shields.io/badge/naiveui-%3E2.45.3-blue" alt="naiveui">
-	    </a>
-		<a href="https://www.tslang.cn/" target="_blank">
-	        <img src="https://img.shields.io/badge/typescript-%3E4.0.0-blue" alt="typescript">
-	    </a>
-		<a href="https://vitejs.dev/" target="_blank">
-		    <img src="https://img.shields.io/badge/vite-%3E6.4.4-yellow" alt="vite">
-		</a>
-		<a href="https://github.com/bufanyun/hotgo/blob/v2.0/LICENSE" target="_blank">
-		    <img src="https://img.shields.io/badge/license-MIT-success" alt="license">
-		</a>
-	</p>
-</div>
+基于 HotGo `v2.0` 深度二次开发的企业级全栈管理后台，融合上游 **v2.20.0** 全部安全与框架更新，并在会话生命周期、支付对账、分布式限速、队列可靠性和多驱动缓存上做了系统性加固。
 
-## 平台简介
+| 层 | 技术栈 |
+|----|--------|
+| 后端 | Go 1.25+ · GoFrame `v2.10.7` · MySQL / PostgreSQL / SQLite · Redis（生产推荐）· RabbitMQ / RocketMQ / Kafka |
+| 前端 | Vue `3.5.48` · Vite `6` · TypeScript · Naive UI · Pinia · Vue Router 4 |
+| 开发规范 | 见根目录 [AGENTS.md](./AGENTS.md)（唯一开发规范来源） |
 
-- 基于 GoFrame2 + Vue3 + NaiveUI + uniapp 的企业级全栈框架，为二次开发而生。
-- 前端采用 Naive-Ui-Admin、Vue、Naive UI、uniapp。
-- 企业级 AI 赋能基础开发平台，内置 AI 开发规范，适配主流 AI 开发工具，实现人机协同开发，大幅提升开发效率。
+## 仓库与分支
 
-## 演示地址
+- 仓库地址：`https://github.com/cniu6/go_pub_good_system_v2`
+- 主分支：`main`（完整主开发分支）
+- 上游参考：`upstream` 指向 `https://github.com/bufanyun/hotgo.git`（`v2.0` 分支），仅用于对照上游补丁，不直接合并覆盖本地实现
 
-- [https://hotgo.facms.cn/admin](https://hotgo.facms.cn/admin)
-  > 账号：admin 密码：123456
+## 相对上游 HotGo 的核心增强
 
-### 使用文档
+1. **会话与登录安全**
+   - JWT + Casbin RBAC，单端/多端登录可后台动态切换；切换世代原子发布、失败 30 秒周期补偿重试，数据库回滚不撤销会话。
+   - 支持按会话/设备强制下线、按账号全局撤销；凭据失效与缓存暂不可用严格区分（缓存抖动不误踢在线用户，鉴权 fail-closed）。
+   - 登录接口按路由键合并共享桶的 IP 限速（默认账号密码、手机登录共享限速桶，自定义规则不顶掉默认防护）。
+   - 支持图形验证码与极验 GT4 滑块（误配密钥自动降级图形码，前端按 ready 事件驱动、支持重试），锁屏解锁要求同账号有效后台 token，演示模式无绕过旁路。
+   - WebSocket 握手通过子协议 `hotgo-auth.<token>` 传递凭据（只回显 `hotgo`），消息大小、握手超时、慢消费者有界；监控事件要求后台身份与服务监控菜单权限；服务异常日志写库失败自动熔断回写防死循环。
 
-[安装文档](docs/guide-zh-CN/start-installation.md) · [本地文档](docs/guide-zh-CN/README.md) · [验收复现](docs/guide-zh-CN/start-acceptance.md) · [更新历史](docs/guide-zh-CN/start-update-log.md) · [常见问题](docs/guide-zh-CN/start-issue.md)
+2. **支付、退款与对账**
+   - 集成支付宝、微信、QQ 支付，区分“买家实付金额”与“商家可退款资金上限”。
+   - 渠道确定性本地失败标记与未确认结果分开处理；已支付未入账订单提供服务端识别、只读核对接口、手动补跑入账与可选定时告警（`pay_reconcile_alert`，默认停用）。
+   - 重复回调与并发退款有上限校验，禁止超可退资金退款或重复入账。
 
-### 缓存驱动（自动适配，优先 Redis）
+3. **队列、缓存与分布式锁**
+   - 队列消费者 panic 恢复；关闭开关立即停生产与消费、分组隔离；Redis 延迟/回落消息到期控制与有界退避；RabbitMQ 未确认副本持有原消息退避重投、死信确认；RocketMQ 停机有界等待。
+   - 缓存驱动默认 `auto`（优先 Redis，仅开发非集群模式下连不上降级内存缓存；生产/集群拒绝降级）。支持 `redis` / `sql` / `file` / `memory`，提供离线 dry-run 优先、保留 TTL 与撤销墓碑的缓存驱动迁移工具。
+   - 内置离线缓存迁移、Redis 锁看门狗生命周期管理、一次性取出与迁移恢复语义。
 
-登录会话、接口限速、分布式锁、验证码、分片上传进度都依赖缓存。驱动默认 `auto`：**仅开发模式（非 product、非集群）**在 Redis 连不上时降级为进程内内存缓存；**生产模式或集群部署下不会降级，Redis 不可用会直接拒绝启动**，避免不同实例看到不同的会话/限速状态。迁移/工具命令不需要业务数据库。注意：**完整应用仍需按安装文档配置业务数据库**，缓存降级不等于整个应用无需数据库或无需初始化。生产环境推荐显式配置 `redis`。
+4. **同步上游 v2.20.0 更新（2026-12）**
+   - GoFrame 内核与驱动升级至 `v2.10.7`，前端 Vue 升至 `3.5.48`，版本号 `2.20.0`。
+   - 接口文档启用访问密码 + 图形验证码（配置 `server.swaggerPassword`，留空 `""` 可关闭），界面改为 RapiDoc（受保护路由加载脚本，兼容隐藏后台前缀）。
+   - 新增 CORS 白名单配置 `server.corsAllowOrigins`（默认 `["*"]` 兼容原行为，支持域名归一化与子域名放行）。
+   - 登录日志异步快照写入、IP 归属地解析移出全局锁且失败降级；新增请求地址/方式/POST参数/请求头/错误码字段（敏感字段自动脱敏）与后台详情抽屉。
+   - 代码生成器兼容多库自定义表前缀与 PostgreSQL `current_schema()`，加固表名 SQL 注入校验；前端拆分 `deepMerge` 消除请求模块循环依赖，修改密码启用 AES 传输加密。
 
-| 驱动 | 配置 | 适用场景 | 说明 |
-|------|------|----------|------|
-| **auto（默认）** | `cache.adapter: auto` | 开发、单机调试 | 优先 Redis；仅开发模式连不上时降级为进程内内存缓存。生产模式/集群不降级，Redis 不可用会直接拒绝启动 |
-| **Redis（生产首选）** | `cache.adapter: redis` | 生产环境、多实例 | 连不上直接拒绝启动。限速令牌桶、会话撤销依赖它才能跨实例共享 |
-| SQL 缓存 | `cache.adapter: sql` | 无 Redis 时的单机过渡方案 | 复用业务库（MySQL/PostgreSQL），**启动时自动建 `hg_sys_cache` 表**；性能远低于 Redis，不能提供集群限速、Pub/Sub 或分布式锁 |
-| 文件缓存 | `cache.adapter: file` | 本机单进程调试 | 单进程内使用临时文件原子替换，但不提供跨进程锁；磁盘 I/O 性能低，**不要用于生产或多实例** |
-| 内存缓存 | `cache.adapter: memory` | 单元测试 | 进程重启即丢失，多实例互不可见 |
+## 快速开始
 
-从开发到生产的迁移路径：开发用默认 `auto` 即可 → 上线前显式配置 `redis`（代码和表结构不变；Redis 是生产推荐驱动）→ 实在没有 Redis 再临时用 `sql`。开启集群部署（`system.isCluster: true`）时，配置 `sql`、`file`、`memory` 会**直接拒绝启动**，因为只有 Redis 能提供跨实例限速、Pub/Sub 和分布式锁。老配置中的 `adapter: "pgsql"` 仍然兼容，等价于 `sql`。
+### 后端
 
-切换驱动时如需保留在线用户，可用内置**离线迁移工具**（先停服、备份源数据，在维护窗口执行；不是在线热迁移）。dry-run 全程只读，不建表、不建目录、不删除任何数据；正式迁移默认不覆盖、不删除源。**任何目标同名键冲突、损坏文件或无法反推 key 的旧格式都会直接失败并禁止切换驱动**：
-
-```shell
+```bash
 cd server
-go run main.go tools -m=cache -a1=file -a2=redis -a3=dry   # 只读预览，不写目标、不删源
+# 首次运行：复制配置模板并按需修改数据库与 Redis
+cp config/config.example.yaml config/config.yaml
 
-go run main.go tools -m=cache -a1=file -a2=redis           # 正式复制：冲突即失败，不覆盖、不删源
-
-go run main.go tools -m=cache -a1=file -a2=redis -a3=overwrite -a4=delete-source
-# 显式覆盖目标冲突；全部键写后校验成功才删除源
+go run main.go http    # 启动 HTTP 服务（开发模式默认监听 :8000）
+# 也可独立启动队列消费者或定时任务：
+go run main.go queue
+go run main.go cron
 ```
 
-迁移按**绝对到期时间**保留 TTL；撤销墓碑（`token_revoked`）、用户/全局世代等永久键（TTL 为 0 或超长寿命）会原样保留，避免被踢账号复活。写后逐键校验值与到期时间，任何失败会回滚已写入的目标键且绝不删除源。Redis 使用 `SCAN`，不会用 `KEYS *` 阻塞实例。`memory` 是当前进程私有数据，不能通过离线命令迁移；从 `auto` 的内存降级切到 Redis 时，用户重新登录、未完成分片重传即可。
+后端代码生成配置位于 `server/config/hack/config.yaml`。
 
-旧版 file 文件名是 key 的 SHA-256，文件内容没有原始 key，无法逆向恢复。工具会明确拒绝迁移损坏/无法反推 key 的旧格式数据；不存在“允许部分丢失”的危险选项，请先备份并修复源数据。
+### 前端
 
-不迁移也可以，代价只是所有用户需重新登录、未完成的分片上传需重传。
+推荐使用 pnpm 10（与 `pnpm-lock.yaml` 一致）：
 
-### 登录凭据与本地验证
+```bash
+cd web
+corepack pnpm@10.34.9 install --frozen-lockfile
+pnpm run dev        # 开发服务器
+pnpm run test:unit  # 前端单元测试（esno）
+pnpm run build      # 生产构建（输出到 web/dist）
+```
 
-- HTTP 接口使用 `Authorization` 请求头；不再接受 URL/表单中的 `authorization`。前后端应配套升级，旧的带令牌下载链接不再生效。
-- WebSocket 通过握手请求头传递凭据，服务端只选择不含凭据的 `hotgo` 子协议；反向代理必须透传 `Sec-WebSocket-Protocol`，禁止把该头记录到访问日志。生产必须使用 HTTPS/WSS。
-- 导出经统一 HTTP 客户端鉴权后下载 Blob；微信授权接口返回授权地址，由前端跳转，不再携带登录令牌导航。
-- 无外部服务的后端回归：在 server 目录运行 `go build ./...`、`go vet ./...`、`go test ./...`。在 web 目录使用 pnpm 10.34.9 运行 `pnpm run test:unit` 和 `pnpm run build`。完整命令分层说明见[验收复现指南](docs/guide-zh-CN/start-acceptance.md)。
-- 真实 MySQL、PostgreSQL、Redis、缓存迁移、资金回归和浏览器验收的结果及边界见[本地验收记录](docs/guide-zh-CN/start-acceptance.md)。旧版 PostgreSQL 种子库升级请按[安装文档](docs/guide-zh-CN/start-installation.md)检查自增序列，不要重新导入整库。
-- 未做容量压测，不承诺 file/SQL/Redis 驱动达到“10 万并发”或“10 万 QPS”；高并发优先 Redis，并按真实业务链路和部署资源压测。
+开发环境 API 地址与前缀配置在 `web/.env.development` 与 `web/.env.production`。
 
-## 特征
+### 生产打包与部署
 
-- 高生产率：极强的可扩展性，应用化、模块化、插件化机制敏捷开发，几分钟即可搭建一个应用开发骨架。
-- 多应用入口：多入口分为 Admin (后台)、Home (前台页面)、Api (对外通用接口)、WebSocket (即时通讯接口)，不同的业务，进入不同的应用入口。
-- 极致的插件化： 微核架构，功能隔离，高可定制性，可以渐进式开发，亦可以多人协同开发。支持一键创建插件模板、一键安装、更新、卸载插件、可以非常方便的将插件迁移到新项目中。
-- 快速生成代码：无需编写代码，只需创建表进行简单配置就能生成一个完善的 CURD、树表等常用的开发代码，其中所需表单控件也是勾选即可直接生成。
-- 认证机制：采用 JWT 的用户状态认证及 casbin 的权限认证
-- 路由模式：得益于 GoFrame 提供了规范化的路由注册方式，无需注解自动生成api文档
-- 模块化设计，面向接口开发
+Windows 下在仓库根目录执行一键打包（生成隔离构建产物到 `build/`，不覆盖 `build/config/config.yaml` 中已有的运行配置，并自动刷新 `storage/data` 种子与升级脚本）：
 
-## 内置功能
+```bash
+build.bat            # 完整构建前端 + 交叉编译 Linux amd64 单文件（嵌入前端）并发布到 build/
+build.bat skipweb    # 跳过前端重新构建（复用已校验的 web/dist）
+```
 
-1. 用户管理：用户是系统操作者，该功能主要完成系统用户配置。
-2. 部门管理：配置系统组织机构（公司、部门、岗位），树结构展现支持数据权限。
-3. 岗位管理：配置系统用户所属担任职务。
-4. 菜单管理：配置系统菜单，操作权限，按钮权限标识等。
-5. 角色管理：角色菜单权限分配、设置角色按机构或按上下级关系进行数据范围权限划分。
-6. 字典管理：对系统中经常使用的一些特定数据进行维护，支持枚举字典和自定义方法字典。
-7. 配置管理：对系统动态配置常用参数。
-8. 操作日志：系统正常操作日志记录和查询；系统异常信息日志记录和查询。
-9. 登录日志：系统登录日志记录查询包含登录异常。
-10. 服务日志：服务端运行所产生的警告、异常、崩溃日志的详细数据和堆栈信息。
-11. 支付网关：集成支付宝、微信支付、QQ支付等多种支付方式，只需简单配置即可使用。
-12. 资金管理：支持在线充值、订单申请/原路退款、资金提现、资金/积分变动明细等通用模块。
-13. 在线用户：当前系统中活跃用户状态监控。
-14. 定时任务：在线（添加、修改、删除)任务调度包含执行结果日志。
-15. 代码生成：支持自动化生成前后端代码。CURD关联表、树表、消息队列、定时任务一键生成等。
-16. 插件应用：支持一键生成插件模板，每个插件之间开发隔离，拥有独立多应用入口、独立配置。完美支持多人协同开发、插件插拔不会对原系统产生影响等。
-17. 服务监控：监视当前系统CPU、内存、磁盘、网络、堆栈等相关信息。
-18. 附件管理：文件图片上传，大文件分片上传、断点续传，支持本地、阿里云oss、腾讯云cos、ucloud对象存储、七牛云对象存储、minio等多种上传驱动，后台一键切换配置，并集成了文件选择器。
-19. TCP服务：基于gtcp的服务应用，支持长连接、断线重连、服务认证、路由分发、RPC消息、拦截器和数据绑定等。简化和规范了服务器开发流程。
-20. 消息队列：同时兼容 kafka、redis、rocketmq、pgsql、磁盘队列，一键配置切换到场景适用的MQ。
-21. 通知公告：采用WebSocket实时推送在线用户最新通知、公告、私信消息。
-22. 地区编码：整合国内通用省市区编码，运用于项目于一身，支持动态省市区选项。
-23. 常用工具：集成常用的工具包和命令行工具，可以快速开发自定义命令行，多种启动入口。
+Docker 镜像构建与 Kustomize 部署说明见 [生产部署文档](./docs/guide-zh-CN/start-deploy.md)（镜像只包含二进制与入口脚本，不烘焙密钥与运行配置）。
 
-> HotGo开源以来得到了大家的很多支持，本项目初衷只为互相学习交流，没有任何盈利性目的！欢迎为HotGo贡献代码或提供建议！
+## 数据库初始化与存量升级
 
-## 演示图
+- 全新安装种子：`server/config/storage/data/` 下的 `hotgo.sql`（MySQL/MariaDB）、`hotgo-pg.sql`（PostgreSQL）、`sqlite/tables.sql` + `sqlite/data.sql`（SQLite）。
+- 存量库增量升级脚本：`server/config/storage/data/upgrade/`。统一命名后缀：
+  - `*_mysql.sql`：MySQL / MariaDB
+  - `*_pgsql.sql`：PostgreSQL
+  - `*_sqlite.sql`：SQLite（不支持 `ADD COLUMN IF NOT EXISTS`，请严格按文件头注释对未升级库执行一次并先备份）
+- 最近同步 v2.20.0 后，存量库需额外执行登录日志扩展字段脚本：`upgrade/login_log_detail_{mysql,pgsql,sqlite}.sql`（MySQL/PG 可重复执行）。不执行不影响登录本身，但登录日志会缺列写入失败。
 
-<table>
-    <tr>
-        <td><img src="./docs/guide-zh-CN/images/demo/1.png"/></td>
-        <td><img src="./docs/guide-zh-CN/images/demo/2.png"/></td>
-    </tr>
-    <tr>
-        <td><img src="./docs/guide-zh-CN/images/demo/3.png"/></td>
-        <td><img src="./docs/guide-zh-CN/images/demo/4.png"/></td>
-    </tr>
-    <tr>
-        <td><img src="./docs/guide-zh-CN/images/demo/5.png"/></td>
-        <td><img src="./docs/guide-zh-CN/images/demo/6.png"/></td>
-    </tr>
-    <tr>
-        <td><img src="./docs/guide-zh-CN/images/demo/7.png"/></td>
-        <td><img src="./docs/guide-zh-CN/images/demo/8.png"/></td>
-    </tr>
-    <tr>
-        <td><img src="./docs/guide-zh-CN/images/demo/9.png"/></td>
-        <td><img src="./docs/guide-zh-CN/images/demo/10.png"/></td>
-    </tr>
-    <tr>
-        <td><img src="./docs/guide-zh-CN/images/demo/11.png"/></td>
-        <td><img src="./docs/guide-zh-CN/images/demo/12.png"/></td>
-    </tr>
-</table>
+## 安全上线检查清单
 
-## 感谢(排名不分先后)
+- `system.mode: "product"`、`system.debug: false`、`system.isDemo: false`（关闭时演示提示/限制均按生产行为，安全默认 `debug`/`isDemo` 缺省即 `false`）。
+- 接口文档：`server.swaggerPassword` 修改为强密码（默认 `hotgo`），生产不需要开放文档时建议改掉；`hggen.allowedIPs` 只保留运维 IP，禁止配置 `*`。
+- CORS：生产环境配置 `server.corsAllowOrigins` 为实际前端域名列表（例如 `["https://admin.example.com"]`）。
+- PProf：生产环境 `server.pprofEnabled` 设为 `false`。
+- 反向代理透传 `Sec-WebSocket-Protocol` 且不要把该请求头记入访问日志；强制 HTTPS/WSS。
 
-> gf框架 [https://github.com/gogf/gf](https://github.com/gogf/gf)
->
-> naive-ui [https://www.naiveui.com](https://www.naiveui.com)
->
-> naive-ui-admin [https://github.com/jekip/naive-ui-admin](https://github.com/jekip/naive-ui-admin)
->
-> websocket [https://github.com/gorilla/websocket](github.com/gorilla/websocket)
->
-> casbin [https://github.com/casbin/casbin](https://github.com/casbin/casbin)
->
-> gopay [https://github.com/go-pay/gopay](https://github.com/go-pay/gopay)
+## 本地验证命令
 
-## 交流QQ群
+```bash
+cd server && go build ./... && go vet ./... && go test ./...
+cd server && go test ./tools/deploycheck ./tools/packrelease ./tools/packfrontend
+cd web && pnpm run test:unit && pnpm run build
+```
 
-交流群①：190966648 <a target="_blank" href="https://qm.qq.com/cgi-bin/qm/qr?k=mJafkvme3VNyiQlCFIFNRtY8Xlr7pj9U&jump_from=webapi&authKey=jL10vIESr+vO8wpxwyd6DlChzkrbHpzN9uhAsIHgAinL/Vvd+nvuRyilf2UqUlCy"><img border="0" src="https://gmycos.facms.cn/hotgo/group.png" alt="HotGo框架交流1群" title="HotGo框架交流1群"></a>
+## 文档导航
 
-> <img src="https://gmycos.facms.cn/hotgo/hotgo1qun.png" width="400px"/>
-
-## 商用说明
-
-> HotGo 是开源免费的，遵循 MIT 开源协议，意味着您无需支付任何费用，也无需授权，即可将它应用到您的产品中。
-
-- 使用本项目必须保留所有版权信息。
-
-- 本项目包含的第三方源码和二进制文件之版权信息另行标注。
-
-- 版权所有Copyright © 2020 by Ms (https://github.com/bufanyun/hotgo)
-
-- All rights reserved。
-
-## 免责声明：
-
-- HotGo为开源学习项目，一切商业行为与HotGo无关。
-
-- 用户不得利用HotGo从事非法行为，用户应当合法合规的使用，发现用户在使用产品时有任何的非法行为，HotGo有权配合有关机关进行调查或向政府部门举报，HotGo不承担用户因非法行为造成的任何法律责任，一切法律责任由用户自行承担，如因用户使用造成第三方损害的，用户应当依法予以赔偿。
-
-- 所有与使用HotGo相关的资源直接风险均由用户承担。
-
-#### 如果对您有帮助，您可以点右上角 💘Star💘支持
+- [文档总目录](./docs/guide-zh-CN/README.md)
+- [安装文档](./docs/guide-zh-CN/start-installation.md) · [生产部署](./docs/guide-zh-CN/start-deploy.md) · [验收复现](./docs/guide-zh-CN/start-acceptance.md)
+- [更新历史](./docs/guide-zh-CN/start-update-log.md) · [支付网关](./docs/guide-zh-CN/sys-payment.md) · [消息队列](./docs/guide-zh-CN/sys-queue.md) · [缓存驱动](./docs/guide-zh-CN/sys-cache.md) · [访问限速](./docs/guide-zh-CN/sys-rate-limit.md)
 
 ## License
 
-[MIT © HotGo](./LICENSE)
+基于 [HotGo](https://github.com/bufanyun/hotgo)（MIT License）二次开发，遵循原 MIT 开源协议，见 [LICENSE](./LICENSE)。

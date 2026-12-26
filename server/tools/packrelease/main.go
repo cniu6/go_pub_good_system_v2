@@ -209,7 +209,7 @@ func normalizeRoutePath(value, name string) (string, error) {
 	return clean, nil
 }
 
-// validateDist reuses the same contract as deploy/pack_config.ps1:
+// validateDist verifies the frontend release artifact contract:
 // index.html references <publicPath>/app.config.js and app.config.js carries
 // VITE_GLOB_API_URL_PREFIX matching .env.production.
 func validateDist(distPath, publicPath, apiPrefix string) error {

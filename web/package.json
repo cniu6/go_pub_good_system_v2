@@ -1,11 +1,10 @@
 {
-  "name": "hotgo",
+  "name": "go-pub-good-system",
   "type": "module",
   "version": "2.20.0",
   "author": {
-    "name": "MengShuai",
-    "email": "133814250@qq.com",
-    "url": "https://github.com/bufanyun/hotgo"
+    "name": "cniu6",
+    "url": "https://github.com/cniu6/go_pub_good_system_v2"
   },
   "private": true,
   "scripts": {
@@ -25,9 +24,7 @@
     "lint:prettier": "prettier --write --loglevel warn \"src/**/*.{js,json,tsx,css,less,scss,vue,html,md}\"",
     "lint:stylelint": "stylelint --fix \"**/*.{vue,less,postcss,css,scss}\" --cache --cache-location node_modules/.cache/stylelint/",
     "lint:lint-staged": "lint-staged -c ./.husky/lintstagedrc.js",
-    "lint:pretty": "pretty-quick --staged",
-    "build typecheck": "vuedx-typecheck . && vite build",
-    "test prod gzip": "http-server dist --cors --gzip -c-1"
+    "lint:pretty": "pretty-quick --staged"
   },
   "dependencies": {
     "@codemirror/basic-setup": "^0.20.0",
@@ -120,7 +117,6 @@
     "unplugin-vue-components": "^0.27.5",
     "vite": "^6.4.6",
     "vite-plugin-compression": "^0.5.1",
-    "vite-plugin-require-transform": "^1.0.21",
     "vite-plugin-style-import": "^2.0.0",
     "vite-plugin-top-level-await": "1.4.4",
     "vite-plugin-vue-setup-extend": "^0.4.0",

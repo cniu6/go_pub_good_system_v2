@@ -91,9 +91,14 @@ service: cli.install
 .PHONY: start
 start:
 	@set -e; \
-	$(MAKE) image; \
-	$(MAKE) deploy; \
+	$(MAKE) image tag=$(TAG); \
+	$(MAKE) deploy TAG=$(TAG); \
 	$(MAKE) port;
+
+# Forward the deployed pod HTTP port 8000 to local port 8000 (Ctrl+C to stop).
+.PHONY: port
+port:
+	kubectl port-forward -n $(NAMESPACE) deployment/$(DEPLOY_NAME) 8000:8000
 
 # Build docker image directly from the repository root so the context contains
 # build/hotgo and deploy/docker/*. No config.yaml, cert or runtime data is
