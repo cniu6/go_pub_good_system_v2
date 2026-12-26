@@ -15,6 +15,7 @@ import (
 	"hotgo/internal/model/input/sysin"
 
 	"github.com/gogf/gf/v2/database/gdb"
+	"github.com/gogf/gf/v2/errors/gerror"
 	"github.com/gogf/gf/v2/frame/g"
 	"github.com/gogf/gf/v2/text/gregex"
 	"github.com/gogf/gf/v2/text/gstr"
@@ -26,6 +27,9 @@ import (
 func DoTableColumns(ctx context.Context, in *sysin.GenCodesColumnListInp, config gendao.CGenDaoInput) (fields []*sysin.GenCodesColumnListModel, err error) {
 	if err = validate.PreFilter(ctx, in); err != nil {
 		return nil, err
+	}
+	if !genTableNamePattern.MatchString(in.Table) {
+		return nil, gerror.New("表名称不合法")
 	}
 
 	fields, err = tableColumns(ctx, g.DB(in.Name), in, config)
@@ -101,7 +105,7 @@ func tableColumnsSQL(conf *gdb.ConfigNode, table string) (sql string, args []any
 			LEFT JOIN pg_attrdef ad ON a.attrelid = ad.adrelid AND a.attnum = ad.adnum
 			LEFT JOIN pg_constraint pk ON pk.conrelid = c.oid AND pk.contype = 'p' AND a.attnum = ANY(pk.conkey)
 			LEFT JOIN pg_constraint uk ON uk.conrelid = c.oid AND uk.contype = 'u' AND a.attnum = ANY(uk.conkey)
-			WHERE n.nspname = 'public'
+			WHERE n.nspname = current_schema()
 				AND c.relname = ?
 				AND a.attnum > 0
 				AND NOT a.attisdropped
@@ -328,6 +332,8 @@ func getJsonTagFromCase(str, caseStr string) string {
 }
 
 var (
+	genTableNamePattern = regexp.MustCompile(`^[A-Za-z_][A-Za-z0-9_]*$`)
+
 	pgNumberRegex = regexp.MustCompile(`^[+-]?(\d+\.?\d*|\.\d+)([eE][+-]?\d+)?$`)
 	// 只认单个类型转换，带运算或多重转换的表达式不是字面值
 	pgCastRegex = regexp.MustCompile(`^(::[a-z][a-z ]*(\(\d+(,\d+)?\))?(\[\])?)?$`)

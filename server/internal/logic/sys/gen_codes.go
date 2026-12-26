@@ -225,24 +225,27 @@ func (s *sSysGenCodes) TableSelect(ctx context.Context, in *sysin.GenCodesTableS
 		lists         []*sysin.GenCodesTableSelectModel
 	)
 
+	var args []any
+
 	// 根据数据库类型使用不同的SQL
 	if config.Type == consts.DBPgsql {
 		// PostgreSQL: 使用pg_catalog查询表和注释
 		sql = `
-			SELECT 
+			SELECT
 				c.relname as value,
 				COALESCE(obj_description(c.oid), '') as label
 			FROM pg_class c
 			JOIN pg_namespace n ON c.relnamespace = n.oid
-			WHERE n.nspname = 'public' 
+			WHERE n.nspname = current_schema()
 				AND c.relkind = 'r'
 			ORDER BY c.relname`
 	} else {
 		// MySQL: 使用information_schema.TABLES
-		sql = fmt.Sprintf("SELECT TABLE_NAME as value, TABLE_COMMENT as label FROM information_schema.TABLES WHERE TABLE_SCHEMA = '%s'", config.Name)
+		sql = "SELECT TABLE_NAME as value, TABLE_COMMENT as label FROM information_schema.TABLES WHERE TABLE_SCHEMA = ?"
+		args = append(args, config.Name)
 	}
 
-	if err = g.DB(in.Name).Ctx(ctx).Raw(sql).Scan(&lists); err != nil {
+	if err = g.DB(in.Name).Ctx(ctx).Raw(sql, args...).Scan(&lists); err != nil {
 		return
 	}
 
@@ -254,13 +257,10 @@ func (s *sSysGenCodes) TableSelect(ctx context.Context, in *sysin.GenCodesTableS
 			continue
 		}
 
-		newValue := v.Value
-		if config.Prefix != "" {
-			newValue = gstr.SubStrFromEx(v.Value, config.Prefix)
-		}
-		if newValue == "" {
-			err = gerror.Newf("表名[%v]前缀必须和配置中的前缀设置[%v] 保持一致", v.Value, config.Prefix)
-			return
+		// 多数据库场景下不同库可能使用不同表前缀，跳过不属于当前配置前缀的表而不是中断整个列表
+		newValue, ok := stripTablePrefix(v.Value, config.Prefix)
+		if !ok {
+			continue
 		}
 
 		// 如果是插件模块，则移除掉插件表前缀
@@ -282,16 +282,41 @@ func (s *sSysGenCodes) TableSelect(ctx context.Context, in *sysin.GenCodesTableS
 	return
 }
 
+// stripTablePrefix 剥离表名前缀，前缀为空时保留原表名；不匹配前缀或剥离后为空时返回 false
+func stripTablePrefix(table, prefix string) (string, bool) {
+	if prefix == "" {
+		if table == "" {
+			return "", false
+		}
+		return table, true
+	}
+	if !gstr.HasPrefix(table, prefix) {
+		return "", false
+	}
+	newValue := gstr.SubStrFromEx(table, prefix)
+	if newValue == "" {
+		return "", false
+	}
+	return newValue, true
+}
+
+// checkGenTableName 校验表名是否为合法标识符
+func checkGenTableName(table string) error {
+	if table == "" || !gregex.IsMatchString(`^[A-Za-z_][A-Za-z0-9_]*$`, table) {
+		return gerror.New("表名称不合法")
+	}
+	return nil
+}
+
 // ColumnSelect 表字段选项
 func (s *sSysGenCodes) ColumnSelect(ctx context.Context, in *sysin.GenCodesColumnSelectInp) (res []*sysin.GenCodesColumnSelectModel, err error) {
-	// 表名将直接参与SQL拼接，必须限制为合法标识符，防止注入
-	if !gregex.IsMatchString(`^[a-zA-Z0-9_]+$`, in.Table) {
-		err = gerror.Newf("非法的表名:%v", in.Table)
+	if err = checkGenTableName(in.Table); err != nil {
 		return
 	}
 
 	var (
 		sql    string
+		args   []any
 		config = g.DB(in.Name).GetConfig()
 	)
 
@@ -299,24 +324,25 @@ func (s *sSysGenCodes) ColumnSelect(ctx context.Context, in *sysin.GenCodesColum
 	if config.Type == consts.DBPgsql {
 		// PostgreSQL: 使用pg_catalog查询列注释
 		sql = `
-			SELECT 
+			SELECT
 				a.attname as value,
 				COALESCE(col_description(a.attrelid, a.attnum), '') as label
 			FROM pg_attribute a
 			JOIN pg_class c ON a.attrelid = c.oid
 			JOIN pg_namespace n ON c.relnamespace = n.oid
-			WHERE n.nspname = 'public' 
-				AND c.relname = '%s'
-				AND a.attnum > 0 
+			WHERE n.nspname = current_schema()
+				AND c.relname = ?
+				AND a.attnum > 0
 				AND NOT a.attisdropped
 			ORDER BY a.attnum`
-		sql = fmt.Sprintf(sql, in.Table)
+		args = []any{in.Table}
 	} else {
 		// MySQL: 使用information_schema.COLUMNS
-		sql = fmt.Sprintf("SELECT COLUMN_NAME as value, COLUMN_COMMENT as label FROM information_schema.COLUMNS WHERE TABLE_SCHEMA = '%s' AND TABLE_NAME = '%s'", config.Name, in.Table)
+		sql = "SELECT COLUMN_NAME as value, COLUMN_COMMENT as label FROM information_schema.COLUMNS WHERE TABLE_SCHEMA = ? AND TABLE_NAME = ?"
+		args = []any{config.Name, in.Table}
 	}
 
-	if err = g.DB(in.Name).Ctx(ctx).Raw(sql).Scan(&res); err != nil {
+	if err = g.DB(in.Name).Ctx(ctx).Raw(sql, args...).Scan(&res); err != nil {
 		return
 	}
 
@@ -334,6 +360,9 @@ func (s *sSysGenCodes) ColumnSelect(ctx context.Context, in *sysin.GenCodesColum
 
 // ColumnList 表字段列表
 func (s *sSysGenCodes) ColumnList(ctx context.Context, in *sysin.GenCodesColumnListInp) (res []*sysin.GenCodesColumnListModel, err error) {
+	if err = checkGenTableName(in.Table); err != nil {
+		return
+	}
 	return hggen.TableColumns(ctx, in)
 }
 
