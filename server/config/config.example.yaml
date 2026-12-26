@@ -2,7 +2,7 @@
 system:
   # 应用名称
   appName: "hotgo"
-  # debug开关，开启后接口出现错误时会向前端输出堆栈信息，可选：false|true，默认为true
+  # debug开关，开启后接口出现错误时会向前端输出堆栈信息，可选：false|true，默认为true，生产环境建议关闭（改为 false）
   debug: true
   # gf运行模式，可选：not-set|develop|testing|staging|product。product模式下后台【开发工具】菜单自动隐藏
   mode: "develop"
@@ -48,6 +48,7 @@ server:
   address: ":8000"                            # 本地监听地址。默认":8000"，多个地址以","号分隔。例如："192.168.2.3:8000,10.0.3.10:8001"
   openapiPath: "/api.json"                    # OpenAPI接口文档地址
   swaggerPath: "/swagger"                     # 内置SwaggerUI展示地址
+  swaggerPassword: "hotgo"                    # 接口文档访问密码，默认 hotgo；留空 "" 关闭访问密码保护。生产环境请修改为强密码
   serverRoot: "config/public"               # 静态文件服务的目录根路径，配置时自动开启静态文件服务。
   DumpRouterMap: false                        # 是否在Server启动时打印所有的路由列表。
   logPath: "logs/server"                      # 服务日志保存路径
@@ -59,8 +60,9 @@ server:
   maxHeaderBytes: "100KB"                     # 请求头大小限制，请求头包括客户端提交的Cookie数据，默认设置为100KB
   clientMaxBodySize: "200MB"                  # 客户端提交的Body大小限制，同时也影响文件上传大小，默认设置为200MB
   serverAgent: "HG HTTP Server"               # 服务端Agent信息。默认为"HG HTTP Server"
+  corsAllowOrigins: ["*"]                     # 允许跨域的域名，* 表示全部；生产环境建议填写实际前端域名，如 ["https://admin.example.com"]（填写主域名时其子域名也会放行）
   # PProf配置
-  pprofEnabled: true                          # 是否开启PProf性能调试特性。默认为false
+  pprofEnabled: true                          # 是否开启PProf性能调试特性。默认为false，生产环境建议关闭（改为 false）
   pprofPattern: "/pprof"                      # 开启PProf时有效，表示PProf特性的页面访问路径，对当前Server绑定的所有域名有效。
   # 服务日志配置
   logger:
