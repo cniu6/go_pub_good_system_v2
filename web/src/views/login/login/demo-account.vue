@@ -22,7 +22,7 @@
 <script lang="ts" setup>
 import { getDemoAccounts } from "@/debug/account";
 interface Emits {
-  (e: "login", param: { username: string; password: string }): void;
+  (e: "fill", param: { username: string; password: string }): void;
 }
 
 const emit = defineEmits<Emits>();
@@ -30,7 +30,7 @@ const emit = defineEmits<Emits>();
 const accounts = getDemoAccounts();
 
 function login(username: string, password: string) {
-  emit("login", { username, password });
+  emit("fill", { username, password });
 }
 </script>
 
