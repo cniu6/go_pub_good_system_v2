@@ -315,11 +315,9 @@ func (s *sSysEmsLog) newView(ctx context.Context, in *sysin.SendEmsInp, config *
 	)
 
 	loc, err := location.GetLocation(ctx, ip)
-	if err != nil {
-		return
-	}
-
-	if loc == nil {
+	if err != nil || loc == nil {
+		// 归属地查询失败不阻断邮件模板渲染与发送
+		g.Log().Debugf(ctx, "location.GetLocation clientIp:%v, err:%+v", ip, err)
 		loc = new(location.IpLocationData)
 	}
 

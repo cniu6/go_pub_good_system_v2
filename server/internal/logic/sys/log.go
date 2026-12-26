@@ -282,6 +282,7 @@ func (s *sSysLog) SimplifyHeaderParams(data *gjson.Json) *gjson.Json {
 // sensitiveKeyParts 命中以下片段的字段一律在日志中脱敏
 var sensitiveKeyParts = []string{
 	"password", "passwd", "secret", "token", "authorization", "cookie", "privatekey", "accesskey", "apikey", "sign", "sec-websocket-protocol",
+	"mobile", "phone", "idcard", "id_card", "captcha",
 }
 
 // redactSensitiveJson 递归脱敏 json 中的敏感字段
@@ -334,20 +335,7 @@ func isSensitiveKey(key string) bool {
 
 // View 获取指定请求日志信息
 func (s *sSysLog) View(ctx context.Context, in *sysin.LogViewInp) (res *sysin.LogViewModel, err error) {
-	mod := s.Model(ctx)
-
-	count, err := service.SysLoginLog().Model(ctx).
-		LeftJoinOnFields(dao.SysLog.Table(), dao.SysLoginLog.Columns().ReqId, "=", dao.SysLog.Columns().ReqId).
-		WherePrefix(dao.SysLog.Table(), dao.SysLog.Columns().Id, in.Id).Count()
-	if err != nil {
-		return nil, err
-	}
-
-	if count > 0 {
-		mod = dao.SysLog.Ctx(ctx)
-	}
-
-	if err = mod.Hook(hook.CityLabel).WherePri(in.Id).Scan(&res); err != nil {
+	if err = s.Model(ctx).Hook(hook.CityLabel).WherePri(in.Id).Scan(&res); err != nil {
 		err = gerror.Wrap(err, consts.ErrorORM)
 		return
 	}
