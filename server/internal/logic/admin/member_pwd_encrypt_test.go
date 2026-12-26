@@ -73,3 +73,18 @@ func TestMemberUpdatePwdInpFilter(t *testing.T) {
 		}
 	})
 }
+
+func TestMemberUpdatePwdReqPreFilterChain(t *testing.T) {
+	// 模拟 PreFilter 中间件对嵌入 MemberUpdatePwdInp 的 UpdatePwdReq 调用一次 Filter
+	in := &adminin.MemberUpdatePwdInp{
+		OldPassword: encryptPwdForTest(t, "oldPass123"),
+		NewPassword: encryptPwdForTest(t, "newPass123"),
+	}
+	if err := in.Filter(context.Background()); err != nil {
+		t.Fatalf("Filter 执行失败: %v", err)
+	}
+	// PreFilter 完成后 controller 透传给 logic 的是明文，logic 不再重复调用 Filter，直接参与哈希比对
+	if in.OldPassword != "oldPass123" || in.NewPassword != "newPass123" {
+		t.Fatalf("一次 Filter 后应得到明文，实际 old=%s new=%s", in.OldPassword, in.NewPassword)
+	}
+}

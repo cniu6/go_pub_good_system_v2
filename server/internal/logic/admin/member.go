@@ -349,10 +349,6 @@ func (s *sAdminMember) UpdatePwd(ctx context.Context, in *adminin.MemberUpdatePw
 		return
 	}
 
-	if err = in.Filter(ctx); err != nil {
-		return
-	}
-
 	var mb entity.AdminMember
 	if err = dao.AdminMember.Ctx(ctx).WherePri(memberId).Scan(&mb); err != nil {
 		err = gerror.Wrap(err, "获取用户信息失败，请稍后重试！")
