@@ -46,7 +46,6 @@ func NewMiddleware() *sMiddleware {
 		DemoWhiteList: g.Map{
 			"/site/accountLogin": struct{}{}, // 账号登录
 			"/site/mobileLogin":  struct{}{}, // 手机号登录
-			"/genCodes/preview":  struct{}{}, // 预览代码
 		},
 		NotRecordRequest: g.Map{
 			"/upload/file":       struct{}{}, // 上传文件
