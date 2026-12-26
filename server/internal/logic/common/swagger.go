@@ -2,6 +2,7 @@ package common
 
 import (
 	"context"
+	"crypto/rand"
 	"crypto/sha256"
 	"crypto/subtle"
 	"encoding/hex"
@@ -11,6 +12,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/gogf/gf/v2/frame/g"
@@ -31,7 +33,33 @@ const (
 var (
 	swaggerCaptchaGenerate = captcha.Generate
 	swaggerCaptchaVerify   = captcha.Verify
+
+	swaggerGeneratedPassOnce sync.Once
+	swaggerGeneratedPass     string
 )
+
+// swaggerPassword 读取接口文档访问密码：
+//   - 显式配置空字符串 "" 表示关闭密码保护；
+//   - 未配置该项时不回退到公开默认弱口令，而是生成随机强密码并打印一次到日志；
+//   - 若密码仍是旧默认弱口令 "hotgo"，打 Warning 提醒尽快修改。
+func swaggerPassword(ctx context.Context) string {
+	if v, err := g.Cfg().Get(ctx, "server.swaggerPassword"); err == nil && !v.IsNil() {
+		pwd := v.String()
+		if pwd == "hotgo" {
+			g.Log().Warning(ctx, "接口文档仍在使用默认访问密码 hotgo，生产环境请立即修改 server.swaggerPassword")
+		}
+		return pwd
+	}
+	swaggerGeneratedPassOnce.Do(func() {
+		b := make([]byte, 16)
+		if _, err := rand.Read(b); err != nil {
+			b = []byte(fmt.Sprintf("%d", time.Now().UnixNano()))
+		}
+		swaggerGeneratedPass = hex.EncodeToString(b)
+		g.Log().Warningf(ctx, "未配置 server.swaggerPassword，已生成临时随机文档访问密码（重启失效）：%s；如需关闭密码保护请显式设为 \"\" 空字符串", swaggerGeneratedPass)
+	})
+	return swaggerGeneratedPass
+}
 
 type sCommonSwagger struct{}
 
@@ -74,7 +102,7 @@ func swaggerScriptPath(ctx context.Context) string {
 }
 
 func (s *sCommonSwagger) checkAuthCookie(r *ghttp.Request) bool {
-	expect := swaggerPasswordHash(g.Cfg().MustGet(r.Context(), "server.swaggerPassword", "hotgo").String())
+	expect := swaggerPasswordHash(swaggerPassword(r.Context()))
 	return subtle.ConstantTimeCompare([]byte(r.Cookie.Get(swaggerAuthCookie, "").String()), []byte(expect)) == 1
 }
 
@@ -92,7 +120,7 @@ func (s *sCommonSwagger) serveSwaggerDoc(r *ghttp.Request) {
 	ctx := r.Context()
 	openApiPath := openApiDocPath(ctx)
 	scriptPath := swaggerScriptPath(ctx)
-	password := g.Cfg().MustGet(ctx, "server.swaggerPassword", "hotgo").String()
+	password := swaggerPassword(ctx)
 
 	// RapiDoc 脚本本身也受密码保护，且必须在通用路径分支之前精确匹配
 	if r.URL.Path == scriptPath && password != "" {

@@ -362,3 +362,28 @@ func TestSwaggerPasswordDisabledAllowsDirectAccess(t *testing.T) {
 		t.Fatalf("password disabled script status=%d ct=%s", resp.StatusCode, resp.Header.Get("Content-Type"))
 	}
 }
+
+func TestSwaggerUnsetPasswordFallsBackToRandomStrongPassword(t *testing.T) {
+	swaggerGeneratedPassOnce = sync.Once{}
+	swaggerGeneratedPass = ""
+	t.Cleanup(func() {
+		swaggerGeneratedPassOnce = sync.Once{}
+		swaggerGeneratedPass = ""
+	})
+
+	// 未配置 swaggerPassword 时不应回退到公开弱口令 hotgo
+	setSwaggerTestConfig(t, "server:\n  swaggerPath: \"/docs\"\n")
+	p1 := swaggerPassword(context.Background())
+	if p1 == "" || p1 == "hotgo" || len(p1) < 16 {
+		t.Fatalf("未配置 swaggerPassword 时应返回强随机密码，实际得到 %q", p1)
+	}
+	if pAgain := swaggerPassword(context.Background()); pAgain != p1 {
+		t.Fatalf("同一进程内随机临时密码应保持稳定，第一次 %q 第二次 %q", p1, pAgain)
+	}
+
+	// 显式设为空字符串时返回空（关闭保护语义不变）
+	setSwaggerTestConfig(t, "server:\n  swaggerPassword: \"\"\n")
+	if p2 := swaggerPassword(context.Background()); p2 != "" {
+		t.Fatalf("显式配置空串应表示关闭密码保护，实际得到 %q", p2)
+	}
+}

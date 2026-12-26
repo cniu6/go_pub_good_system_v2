@@ -286,6 +286,47 @@ func TestPublishReleaseRefreshesStorageData(t *testing.T) {
 	}
 }
 
+func TestPublishReleaseRefreshesProtectedJsAssets(t *testing.T) {
+	workspace := t.TempDir()
+	staging := filepath.Join(workspace, "staging")
+	template := filepath.Join(workspace, "template")
+	output := filepath.Join(workspace, "build")
+	for _, d := range []string{staging, template, output} {
+		if err := os.MkdirAll(d, dirPerm); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := os.WriteFile(filepath.Join(staging, "hotgo"), []byte("bin"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	configPath := filepath.Join(staging, "config.yaml")
+	if err := os.WriteFile(configPath, []byte("system:\n  mode: product\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	jsSrc := filepath.Join(template, "public", "resource", "js", "rapidoc-min.js")
+	if err := os.MkdirAll(filepath.Dir(jsSrc), dirPerm); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(jsSrc, []byte("new-rapidoc"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	// 模板未提供 storage/data 时不应影响已有的静态脚本刷新测试；refreshStorageData 要求目录存在，补空目录。
+	if err := os.MkdirAll(filepath.Join(template, "storage", "data"), dirPerm); err != nil {
+		t.Fatal(err)
+	}
+	oldJsDir := filepath.Join(output, "config", "public", "resource", "js")
+	if err := os.MkdirAll(oldJsDir, dirPerm); err != nil {
+		t.Fatal(err)
+	}
+	if err := publishRelease(staging, configPath, template, output); err != nil {
+		t.Fatal(err)
+	}
+	data, err := os.ReadFile(filepath.Join(oldJsDir, "rapidoc-min.js"))
+	if err != nil || string(data) != "new-rapidoc" {
+		t.Fatalf("published rapidoc-min.js = %q (err=%v), want new-rapidoc", data, err)
+	}
+}
+
 func parseYAML(t *testing.T, path string) map[string]interface{} {
 	t.Helper()
 	data, err := os.ReadFile(path)

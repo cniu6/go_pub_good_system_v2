@@ -592,6 +592,16 @@ func publishRelease(staging, configPath, configTemplate, output string) error {
 	if err := refreshStorageData(filepath.Join(absPath(configTemplate), "storage", "data"), filepath.Join(configDir, "storage", "data")); err != nil {
 		return fmt.Errorf("刷新数据库种子与升级脚本失败: %w", err)
 	}
+	// RapiDoc 等受保护的静态资源脚本属于发布产物：每次发布同步刷新，
+	// 否则已存在的 build/config/public/resource/js 仍缺新引入的脚本文件。
+	for _, rel := range []string{filepath.Join("resource", "js")} {
+		src := filepath.Join(absPath(configTemplate), "public", rel)
+		if info, err := os.Stat(src); err == nil && info.IsDir() {
+			if err := refreshStorageData(src, filepath.Join(configDir, "public", rel)); err != nil {
+				return fmt.Errorf("刷新受保护静态脚本失败: %w", err)
+			}
+		}
+	}
 	return nil
 }
 
