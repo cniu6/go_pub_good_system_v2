@@ -122,9 +122,34 @@ func getModule(path string) string {
 	return first
 }
 
-// CORS allows Cross-origin resource sharing.
+// CORS 按 server.corsAllowOrigins 限制跨域来源。未配置或包含 * 时放行全部；填写主域名时，其子域名也会放行。
 func (s *sMiddleware) CORS(r *ghttp.Request) {
-	r.Response.CORSDefault()
+	domains := g.Cfg().MustGet(r.Context(), "server.corsAllowOrigins").Strings()
+	allowAll := len(domains) == 0
+	for _, domain := range domains {
+		if domain == "*" {
+			allowAll = true
+			break
+		}
+	}
+	if allowAll {
+		r.Response.CORSDefault()
+	} else {
+		opt := r.Response.DefaultCORSOptions()
+		// GoFrame CORSAllowedOrigin 用不带协议的请求 Host 匹配 AllowDomain，
+		// 这里去掉用户可能写入的 http(s):// 前缀与末尾斜杠，兼容域名或完整 Origin 两种写法。
+		allowDomain := make([]string, 0, len(domains))
+		for _, domain := range domains {
+			domain = strings.TrimSpace(domain)
+			domain = strings.TrimPrefix(strings.TrimPrefix(domain, "https://"), "http://")
+			domain = strings.TrimRight(domain, "/")
+			if domain != "" {
+				allowDomain = append(allowDomain, domain)
+			}
+		}
+		opt.AllowDomain = allowDomain
+		r.Response.CORS(opt)
+	}
 	r.Middleware.Next()
 }
 
