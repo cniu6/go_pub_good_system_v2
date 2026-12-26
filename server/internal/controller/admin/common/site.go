@@ -129,11 +129,6 @@ func (c *cSite) Register(ctx context.Context, req *common.RegisterReq) (res *com
 
 // IsLock 由客户端传，只有带同账号有效后台 token 才算锁屏解锁
 func canSkipCaptcha(ctx context.Context, username string) bool {
-	// simple.IsDemo 缺省为 true，安全放行不能依赖缺省
-	if g.Cfg().MustGet(ctx, "system.isDemo").Bool() {
-		return true
-	}
-
 	r := g.RequestFromCtx(ctx)
 	if r == nil {
 		return false

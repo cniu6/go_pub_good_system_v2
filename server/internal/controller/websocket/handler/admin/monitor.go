@@ -6,7 +6,9 @@
 package admin
 
 import (
+	"context"
 	"fmt"
+	"github.com/gogf/gf/v2/errors/gerror"
 	"github.com/gogf/gf/v2/frame/g"
 	"github.com/gogf/gf/v2/os/gtime"
 	"github.com/gogf/gf/v2/util/gconv"
@@ -16,6 +18,8 @@ import (
 	"github.com/shirou/gopsutil/v3/mem"
 	"github.com/shirou/gopsutil/v3/process"
 	"hotgo/internal/consts"
+	"hotgo/internal/dao"
+	"hotgo/internal/library/contexts"
 	"hotgo/internal/model"
 	"hotgo/internal/service"
 	"hotgo/internal/websocket"
@@ -46,8 +50,82 @@ type MonitorHead struct {
 	Extra       MonitorHeadExtra `json:"extra"`
 }
 
+// verifyMonitorPermission 校验后台服务监控访问权限：超管或 Casbin 规则通过，或角色绑定了“服务监控”菜单。
+// 本地“服务监控”菜单 permissions 为空，Casbin 无 /monitor/runInfo 规则，需保留菜单绑定兜底。
+func verifyMonitorPermission(client *websocket.Client, event string, casbinPath string) bool {
+	if client == nil {
+		return false
+	}
+	ctx := client.Context()
+	user := contexts.GetUser(ctx)
+	if user == nil || user.App != consts.AppAdmin {
+		g.Log().Warningf(ctx, "监控接口拒绝非后台用户访问 event:%s user:%+v", event, user)
+		return false
+	}
+
+	if service.AdminMember().VerifySuperId(ctx, user.Id) {
+		return true
+	}
+	if service.AdminRole().Verify(ctx, casbinPath, "GET") {
+		return true
+	}
+
+	ok, err := hasServeMonitorMenu(ctx, user.Id)
+	if err != nil {
+		g.Log().Warningf(ctx, "监控接口菜单权限校验失败 event:%s userId:%d err:%+v", event, user.Id, err)
+		return false
+	}
+	if !ok {
+		g.Log().Warningf(ctx, "监控接口无访问权限 event:%s userId:%d", event, user.Id)
+	}
+	return ok
+}
+
+// hasServeMonitorMenu 判断用户角色是否绑定了已启用的“服务监控”菜单
+func hasServeMonitorMenu(ctx context.Context, userId int64) (bool, error) {
+	roleId := contexts.GetRoleId(ctx)
+	if roleId == 0 {
+		val, err := dao.AdminMember.Ctx(ctx).
+			Fields(dao.AdminMember.Columns().RoleId).
+			WherePri(userId).
+			Value()
+		if err != nil {
+			return false, err
+		}
+		roleId = val.Int64()
+	}
+	if roleId == 0 {
+		return false, nil
+	}
+
+	menu, err := dao.AdminMenu.Ctx(ctx).
+		Fields(dao.AdminMenu.Columns().Id).
+		Where(dao.AdminMenu.Columns().Name, "monitor_serve_monitor").
+		Where(dao.AdminMenu.Columns().Status, consts.StatusEnabled).
+		One()
+	if err != nil {
+		return false, err
+	}
+	if menu.IsEmpty() {
+		return false, nil
+	}
+
+	count, err := dao.AdminRoleMenu.Ctx(ctx).
+		Where(dao.AdminRoleMenu.Columns().RoleId, roleId).
+		Where(dao.AdminRoleMenu.Columns().MenuId, menu[dao.AdminMenu.Columns().Id]).
+		Count()
+	if err != nil {
+		return false, err
+	}
+	return count > 0, nil
+}
+
 // RunInfo 运行信息
 func (c *cMonitor) RunInfo(client *websocket.Client, req *websocket.WRequest) {
+	if !verifyMonitorPermission(client, req.Event, "/monitor/runInfo") {
+		websocket.SendError(client, req.Event, gerror.New("你没有访问权限！"))
+		return
+	}
 	var (
 		meta     = service.AdminMonitor().GetMeta(client.Context())
 		mHost, _ = host.Info()
@@ -89,6 +167,10 @@ func (c *cMonitor) RunInfo(client *websocket.Client, req *websocket.WRequest) {
 
 // Trends 实时数据
 func (c *cMonitor) Trends(client *websocket.Client, req *websocket.WRequest) {
+	if !verifyMonitorPermission(client, req.Event, "/monitor/trends") {
+		websocket.SendError(client, req.Event, gerror.New("你没有访问权限！"))
+		return
+	}
 	type NetC struct {
 		Time      *gtime.Time `json:"time"`
 		BytesSent string      `json:"bytesSent"` // number of bytes sent
